@@ -14,6 +14,7 @@ import {
   formatMoney,
   type LossReason,
   type QuoteDetail,
+  type QuotePackage,
   type QuoteVersionData,
   type TeamMember,
 } from "@/lib/api/crm";
@@ -83,6 +84,10 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
   const [pendingStatus, setPendingStatus] = useState<QuoteStatus | null>(null);
   const [confirmingAccept, setConfirmingAccept] = useState(false);
   const [reassigning, setReassigning] = useState(false);
+  const [confirmingDelivery, setConfirmingDelivery] = useState(false);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
+  /** Regenerar conserva el archivo: sin esto el visor seguiría con el anterior. */
+  const [pdfRun, setPdfRun] = useState(0);
 
   const load = useCallback(async () => {
     setError(null);
@@ -163,6 +168,51 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
     }
   }
 
+  /** PDF para descargar o imprimir. No envía nada ni cambia el estado. */
+  async function generatePdf() {
+    if (busy) return;
+    setBusy(true);
+    setGeneratingPdf(true);
+    setActionError(null);
+    try {
+      const updated = await crmApi.generateQuotePdf(quoteId, {
+        idempotencyKey: idem.keyFor({ pdf: quoteId }),
+      });
+      idem.renew();
+      setQuote(updated);
+      setPdfRun((run) => run + 1);
+      setNotice("PDF listo para abrir o descargar. No se le envió nada al cliente.");
+    } catch (caught) {
+      setActionError(
+        caught instanceof ApiError ? caught.message : "No se pudo generar el PDF.",
+      );
+    } finally {
+      setGeneratingPdf(false);
+      setBusy(false);
+    }
+  }
+
+  async function markDelivered() {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const updated = await crmApi.markQuoteDelivered(quoteId, {
+        idempotencyKey: idem.keyFor({ delivered: quoteId }),
+      });
+      idem.renew();
+      setQuote(updated);
+      setNotice("La cotización quedó como enviada: ya se puede aceptar.");
+    } catch (caught) {
+      setActionError(
+        caught instanceof ApiError ? caught.message : "No se pudo marcar como entregada.",
+      );
+    } finally {
+      setConfirmingDelivery(false);
+      setBusy(false);
+    }
+  }
+
   async function reassign(advisorId: string) {
     setBusy(true);
     setActionError(null);
@@ -185,15 +235,19 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
    * Lleva directo a la venta: lo siguiente que hace el asesor es registrar el
    * anticipo, y volver al listado para buscarla sería un paso de más.
    */
-  async function accept(paymentDueDate?: string) {
+  async function accept(
+    paymentDueDate: string | undefined,
+    payNow: boolean,
+    optionId: string | undefined,
+  ) {
     if (busy) return;
     setBusy(true);
     setActionError(null);
     try {
       const result = await crmApi.acceptQuote(
         quoteId,
-        { paymentDueDate },
-        { idempotencyKey: idem.keyFor({ accept: quoteId, paymentDueDate }) },
+        { paymentDueDate, optionId },
+        { idempotencyKey: idem.keyFor({ accept: quoteId, paymentDueDate, optionId }) },
       );
       idem.renew();
       // `A5` · el resultado del correo se perdía al navegar. Viaja como código
@@ -204,7 +258,9 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
           ? "simulada"
           : "enviada"
         : "fallida";
-      router.push(`/ventas/${result.sale.id}?confirmacion=${outcome}`);
+      router.push(
+        `/ventas/${result.sale.id}?confirmacion=${outcome}${payNow ? "&cobrar=1" : ""}`,
+      );
     } catch (caught) {
       setActionError(
         caught instanceof ApiError ? caught.message : "No se pudo crear la venta.",
@@ -243,6 +299,10 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
   const canAccept =
     ["sent", "negotiation"].includes(quote.status) && !quote.saleId && !quote.isOverdue;
   const canReassign = user?.role !== "advisor";
+  const pdfReady = Boolean(version?.pdfFileId) && !version?.pdfOutdated;
+  const canGeneratePdf = editable && !reopening && !pdfReady;
+  const canMarkDelivered =
+    editable && !reopening && pdfReady && (quote.status === "draft" || quote.hasUnsentChanges);
 
   if (editing) {
     return (
@@ -361,6 +421,29 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
                   : "Reenviar"}
             </button>
           )}
+          {canGeneratePdf && (
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={busy}
+              onClick={() => void generatePdf()}
+              title="Para descargarlo o imprimirlo, sin enviar correo"
+            >
+              <Icon name="download" />
+              {generatingPdf ? "Generando…" : "Generar PDF"}
+            </button>
+          )}
+          {canMarkDelivered && (
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={busy}
+              onClick={() => setConfirmingDelivery(true)}
+            >
+              <Icon name="check" />
+              Marcar como entregada
+            </button>
+          )}
           {/* HU-VEN-02: aceptar crea la venta con la versión vigente. */}
           {canAccept && (
             <button
@@ -435,10 +518,16 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
 
       <div className="exp-body" style={{ marginTop: 14 }}>
         <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
-          {version && <VersionDetail version={version} quoteType={quote.quoteType} />}
+          {version && (
+            <VersionDetail
+              version={version}
+              quoteType={quote.quoteType}
+              acceptedOptionId={quote.status === "accepted" ? quote.acceptedOptionId : undefined}
+            />
+          )}
 
-          {version?.pdfFileId ? (
-            <PdfViewer fileId={version.pdfFileId} code={quote.code} />
+          {version?.pdfFileId && pdfReady ? (
+            <PdfViewer key={`${version.pdfFileId}-${pdfRun}`} fileId={version.pdfFileId} code={quote.code} />
           ) : (
             <div className="card" style={{ padding: 32, textAlign: "center" }}>
               <Icon
@@ -447,9 +536,13 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
                 height={26}
                 style={{ color: "var(--text-faint)", marginBottom: 12 }}
               />
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>Todavía no hay PDF</div>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                {version?.pdfOutdated ? "El PDF quedó desactualizado" : "Todavía no hay PDF"}
+              </div>
               <div style={{ fontSize: 13, color: "var(--text-mute)" }}>
-                Se genera al enviar la cotización, con la versión vigente.
+                {version?.pdfOutdated
+                  ? "La cotización cambió después de generarlo. Generalo de nuevo o enviala."
+                  : "Se genera al enviar la cotización, o con el botón «Generar PDF» si no querés enviarla."}
               </div>
             </div>
           )}
@@ -603,8 +696,45 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
           quote={quote}
           busy={busy}
           onClose={() => setConfirmingAccept(false)}
-          onConfirm={(paymentDueDate) => void accept(paymentDueDate)}
+          onConfirm={(paymentDueDate, payNow, optionId) =>
+            void accept(paymentDueDate, payNow, optionId)
+          }
         />
+      )}
+
+      {confirmingDelivery && (
+        <Modal
+          title={
+            <>
+              <Icon name="check" style={{ color: "var(--green)" }} />
+              Marcar {quote.code} como entregada
+            </>
+          }
+          onClose={() => setConfirmingDelivery(false)}
+        >
+          <p className="modal-lead">
+            Usalo cuando ya le diste el PDF al cliente, impreso o en persona. La cotización
+            pasa a <b>enviada</b>, sin mandar ningún correo, y desde ahí se puede aceptar.
+          </p>
+          <div className="modal-foot">
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setConfirmingDelivery(false)}
+              disabled={busy}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => void markDelivered()}
+              disabled={busy}
+            >
+              {busy ? "Guardando…" : "Sí, ya la entregué"}
+            </button>
+          </div>
+        </Modal>
       )}
 
       {reassigning && (
@@ -748,6 +878,9 @@ function CloseQuoteModal({
 
 /* ─────────────── Aceptar y crear la venta · HU-VEN-02, hallazgo B7 ────────── */
 
+/** Valor del selector para el paquete principal, que no tiene identificador. */
+const MAIN_PACKAGE = "principal";
+
 /**
  * Aceptar dispara cuatro cosas de una vez y ninguna se deshace.
  *
@@ -765,9 +898,20 @@ function AcceptQuoteModal({
   quote: QuoteDetail;
   busy: boolean;
   onClose: () => void;
-  onConfirm: (paymentDueDate?: string) => void;
+  onConfirm: (
+    paymentDueDate: string | undefined,
+    payNow: boolean,
+    optionId: string | undefined,
+  ) => void;
 }) {
   const [paymentDueDate, setPaymentDueDate] = useState("");
+  const [payNow, setPayNow] = useState(false);
+  const version = quote.currentVersion;
+  const options = version?.options ?? [];
+  // Con opciones no se preselecciona ninguna: la venta sale con ese precio y no
+  // se deshace, así que tiene que ser una elección y no un descuido.
+  const [choice, setChoice] = useState(options.length === 0 ? MAIN_PACKAGE : "");
+  const chosen = options.find((option) => option.id === choice);
 
   return (
     <Modal
@@ -783,13 +927,18 @@ function AcceptQuoteModal({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            onConfirm(paymentDueDate || undefined);
+            onConfirm(paymentDueDate || undefined, payNow, chosen?.id);
           }}
         >
           <p className="modal-lead">
-            Al aceptar la <b>versión {quote.versionCount}</b> por{" "}
-            <b>{formatMoney(quote.finalPrice)}</b> pasan cuatro cosas, y ninguna se
-            deshace:
+            Al aceptar la <b>versión {quote.versionCount}</b>
+            {choice && (
+              <>
+                {" "}
+                por <b>{formatMoney(chosen?.pricing.finalPrice ?? quote.finalPrice)}</b>
+              </>
+            )}{" "}
+            pasan cuatro cosas, y ninguna se deshace:
           </p>
 
           <ul style={{ fontSize: 13, lineHeight: 1.9, paddingLeft: 20, margin: "0 0 16px" }}>
@@ -798,6 +947,44 @@ function AcceptQuoteModal({
             <li>El expediente avanza a «Reserva / anticipo».</li>
             <li>Le sale un correo de confirmación al cliente.</li>
           </ul>
+
+          {options.length > 0 && version && (
+            <fieldset className="qchoice" disabled={busy}>
+              <legend className="label">¿Qué paquete eligió el cliente? *</legend>
+              {[
+                {
+                  id: MAIN_PACKAGE,
+                  title: "La propuesta de tu asesor de viajes",
+                  destination: version.trip.destination,
+                  price: version.pricing.finalPrice,
+                },
+                ...options.map((option) => ({
+                  id: option.id,
+                  title: option.title,
+                  destination: option.destination,
+                  price: option.pricing.finalPrice,
+                })),
+              ].map((item) => (
+                <label key={item.id}>
+                  <input
+                    type="radio"
+                    name="acceptOption"
+                    value={item.id}
+                    checked={choice === item.id}
+                    onChange={() => setChoice(item.id)}
+                    required
+                  />
+                  {item.id === MAIN_PACKAGE && (
+                    <Icon name="star" width={13} height={13} style={{ color: "var(--orange)" }} />
+                  )}
+                  <span>
+                    <b>{item.title}</b> · {item.destination}
+                  </span>
+                  <b className="qchoice-price">{formatMoney(item.price)}</b>
+                </label>
+              ))}
+            </fieldset>
+          )}
 
           <label className="label" htmlFor="paymentDueDate">
             Fecha límite de pago
@@ -813,6 +1000,20 @@ function AcceptQuoteModal({
           <div style={{ fontSize: 12, color: "var(--text-mute)", marginTop: 6 }}>
             Opcional. Es la que alimenta el aviso de cobro atrasado del Dashboard.
           </div>
+
+          <label
+            htmlFor="acceptPayNow"
+            style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, fontSize: 13 }}
+          >
+            <input
+              id="acceptPayNow"
+              type="checkbox"
+              checked={payNow}
+              onChange={(e) => setPayNow(e.target.checked)}
+              disabled={busy}
+            />
+            El cliente paga el total ahora: al crear la venta se abre el cobro completo.
+          </label>
 
           <div className="modal-foot">
             <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
@@ -902,12 +1103,96 @@ function ReassignModal({
 
 /* ─────────────────────────── Detalle de la versión ────────────────────────── */
 
+/** Lo que incluye un paquete: el principal o una opción. */
+function PackageBody({
+  source,
+  quoteType,
+}: {
+  source: QuotePackage;
+  quoteType: QuoteDetail["quoteType"];
+}) {
+  return quoteType === "own_package" ? (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {source.serviceLines.map((line, index) => (
+        <div key={index} style={{ display: "flex", gap: 10, fontSize: 13 }}>
+          <span
+            className="chip orange"
+            style={{ flex: "none", alignSelf: "flex-start" }}
+          >
+            {SERVICE_TYPE_LABEL[line.serviceType]}
+          </span>
+          <span>{line.description}</span>
+        </div>
+      ))}
+    </div>
+  ) : (
+    <>
+      <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+        {source.supplierProposal?.description}
+      </div>
+      {source.supplierProposal && source.supplierProposal.includes.length > 0 && (
+        <div style={{ marginTop: 12, fontSize: 13 }}>
+          <b>Incluye:</b> {source.supplierProposal.includes.join(", ")}
+        </div>
+      )}
+      {source.supplierProposal && source.supplierProposal.excludes.length > 0 && (
+        <div style={{ fontSize: 13, color: "var(--text-mute)" }}>
+          <b>No incluye:</b> {source.supplierProposal.excludes.join(", ")}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Comisiones de un paquete. Zona INTERNA. */
+function PackageCommissions({ source }: { source: QuotePackage }) {
+  return (
+    <>
+      <div>
+        <span className="k">Gestión</span>
+        <span className="v">
+          {formatMoney(source.commissions.management.amount)}{" "}
+          <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
+            ({source.commissions.management.mode === "percentage"
+              ? `${source.commissions.management.value} %`
+              : "monto fijo"}
+            )
+          </span>
+        </span>
+      </div>
+      {source.commissions.agency && (
+        <div>
+          <span className="k">Agencia</span>
+          <span className="v">
+            {formatMoney(source.commissions.agency.amount)}{" "}
+            <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
+              ({source.commissions.agency.mode === "percentage"
+                ? `${source.commissions.agency.value} %`
+                : "monto fijo"}
+              )
+            </span>
+          </span>
+        </div>
+      )}
+      <div>
+        <span className="k">Utilidad total</span>
+        <span className="v" style={{ fontWeight: 700, color: "var(--green)" }}>
+          {formatMoney(source.commissions.totalUtility)}
+        </span>
+      </div>
+    </>
+  );
+}
+
 function VersionDetail({
   version,
   quoteType,
+  acceptedOptionId,
 }: {
   version: QuoteVersionData;
   quoteType: QuoteDetail["quoteType"];
+  /** Qué eligió el cliente: `null` = el principal, ausente = todavía nada. */
+  acceptedOptionId?: string | null;
 }) {
   return (
     <>
@@ -961,39 +1246,18 @@ function VersionDetail({
           <span className="ttl">
             {quoteType === "own_package" ? "Servicios incluidos" : "Propuesta"}
           </span>
+          {version.options.length > 0 && (
+            <span className="chip orange">
+              <Icon name="star" width={11} height={11} />
+              La propuesta de tu asesor de viajes
+            </span>
+          )}
+          {version.options.length > 0 && acceptedOptionId === null && (
+            <span className="chip green">Elegida por el cliente</span>
+          )}
         </div>
 
-        {quoteType === "own_package" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {version.serviceLines.map((line, index) => (
-              <div key={index} style={{ display: "flex", gap: 10, fontSize: 13 }}>
-                <span
-                  className="chip orange"
-                  style={{ flex: "none", alignSelf: "flex-start" }}
-                >
-                  {SERVICE_TYPE_LABEL[line.serviceType]}
-                </span>
-                <span>{line.description}</span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <>
-            <div style={{ fontSize: 13, lineHeight: 1.7 }}>
-              {version.supplierProposal?.description}
-            </div>
-            {version.supplierProposal && version.supplierProposal.includes.length > 0 && (
-              <div style={{ marginTop: 12, fontSize: 13 }}>
-                <b>Incluye:</b> {version.supplierProposal.includes.join(", ")}
-              </div>
-            )}
-            {version.supplierProposal && version.supplierProposal.excludes.length > 0 && (
-              <div style={{ fontSize: 13, color: "var(--text-mute)" }}>
-                <b>No incluye:</b> {version.supplierProposal.excludes.join(", ")}
-              </div>
-            )}
-          </>
-        )}
+        <PackageBody source={version} quoteType={quoteType} />
       </div>
 
       {/* Lo que el cliente lee en el PDF, visible también acá.
@@ -1097,38 +1361,7 @@ function VersionDetail({
             <span className="k">Válida hasta</span>
             <span className="v">{formatDate(version.validUntil)}</span>
           </div>
-          <div>
-            <span className="k">Gestión</span>
-            <span className="v">
-              {formatMoney(version.commissions.management.amount)}{" "}
-              <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
-                ({version.commissions.management.mode === "percentage"
-                  ? `${version.commissions.management.value} %`
-                  : "monto fijo"}
-                )
-              </span>
-            </span>
-          </div>
-          {version.commissions.agency && (
-            <div>
-              <span className="k">Agencia</span>
-              <span className="v">
-                {formatMoney(version.commissions.agency.amount)}{" "}
-                <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
-                  ({version.commissions.agency.mode === "percentage"
-                    ? `${version.commissions.agency.value} %`
-                    : "monto fijo"}
-                  )
-                </span>
-              </span>
-            </div>
-          )}
-          <div>
-            <span className="k">Utilidad total</span>
-            <span className="v" style={{ fontWeight: 700, color: "var(--green)" }}>
-              {formatMoney(version.commissions.totalUtility)}
-            </span>
-          </div>
+          <PackageCommissions source={version} />
         </div>
 
         {version.internalNotes && (
@@ -1147,6 +1380,51 @@ function VersionDetail({
           </div>
         )}
       </div>
+
+      {version.options.map((option, index) => (
+        <div className="card" key={option.id}>
+          <div className="card-h">
+            <span className="ttl">
+              Opción {index + 1} · {option.title}
+            </span>
+            {acceptedOptionId === option.id ? (
+              <span className="chip green">Elegida por el cliente</span>
+            ) : (
+              <span className="chip blue">Sale en el PDF</span>
+            )}
+          </div>
+          <div className="kv-grid" style={{ marginBottom: 14 }}>
+            <div>
+              <span className="k">Destino</span>
+              <span className="v">{option.destination}</span>
+            </div>
+            <div>
+              <span className="k">Fechas</span>
+              <span className="v">
+                {formatDate(option.startDate)} al {formatDate(option.endDate)}
+              </span>
+            </div>
+            <div>
+              <span className="k">Precio final</span>
+              <span className="v" style={{ fontWeight: 700 }}>
+                {formatMoney(option.pricing.finalPrice)} {option.pricing.currency}
+              </span>
+            </div>
+          </div>
+
+          <PackageBody source={option} quoteType={quoteType} />
+
+          <div className="qoption-part">
+            <span className="chip" style={{ marginBottom: 10 }}>
+              <Icon name="lock" width={11} height={11} />
+              Interno
+            </span>
+            <div className="kv-grid">
+              <PackageCommissions source={option} />
+            </div>
+          </div>
+        </div>
+      ))}
     </>
   );
 }

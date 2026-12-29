@@ -507,16 +507,8 @@ export type QuoteTravelerInput = {
   age?: number;
 };
 
-export type QuoteVersionData = {
-  id: string;
-  versionNumber: number;
-  clientSnapshot: { fullName: string; email: string | null; phone: string | null };
-  trip: {
-    destination: string;
-    startDate: string;
-    endDate: string;
-    passengers: { adults: number; children: number; travelers: QuoteTraveler[] };
-  };
+/** Contenido, precio y comisiones de un paquete: el principal o una opción. */
+export type QuotePackage = {
   serviceLines: QuoteServiceLine[];
   supplierProposal: {
     description: string;
@@ -530,6 +522,30 @@ export type QuoteVersionData = {
     agency: QuoteCommission | null;
     totalUtility: string;
   };
+};
+
+/** Paquete opcional · alternativa a la propuesta del asesor. */
+export type QuoteOption = QuotePackage & {
+  id: string;
+  title: string;
+  destination: string;
+  startDate: string;
+  endDate: string;
+  supplierAgencyId: string | null;
+};
+
+export type QuoteVersionData = QuotePackage & {
+  id: string;
+  versionNumber: number;
+  clientSnapshot: { fullName: string; email: string | null; phone: string | null };
+  trip: {
+    destination: string;
+    startDate: string;
+    endDate: string;
+    passengers: { adults: number; children: number; travelers: QuoteTraveler[] };
+  };
+  /** Paquetes opcionales, en el orden en que los lee el cliente. */
+  options: QuoteOption[];
   conditions: string | null;
   clientNotes: string | null;
   /** Aviso de vigencia del precio: lo que el cliente lee en vez de una fecha. */
@@ -541,6 +557,8 @@ export type QuoteVersionData = {
   /** Vigencia INTERNA (vencimiento, KPI): el cliente no la ve desde el 18 oct 2026. */
   validUntil: string;
   pdfFileId: string | null;
+  /** El borrador cambió después de generar el PDF. */
+  pdfOutdated: boolean;
   createdBy: QuoteRef;
 };
 
@@ -554,6 +572,8 @@ export type QuoteDetail = QuoteSummary & {
   /** Detalle libre de ese cierre concreto. */
   closeReasonNote: string | null;
   saleId: string | null;
+  /** Paquete opcional que eligió el cliente. `null` = el principal. */
+  acceptedOptionId: string | null;
 };
 
 export type QuoteStatusCounts = Record<QuoteStatus, number>;
@@ -588,7 +608,32 @@ export type QuoteFilters = {
   pageSize?: number;
 };
 
-export type QuoteInput = {
+export type QuoteServiceLineInput = {
+  serviceType: ServiceType;
+  supplierId?: string;
+  description: string;
+  startDate?: string;
+  endDate?: string;
+};
+
+/** Lo que se cotiza en un paquete: igual en el principal y en cada opción. */
+export type QuotePackageInput = {
+  supplierAgencyId?: string;
+  serviceLines?: QuoteServiceLineInput[];
+  supplierProposal?: { description: string; includes?: string[]; excludes?: string[] };
+  finalPrice: string;
+  managementCommission: { mode: CommissionMode; value: string };
+};
+
+export type QuoteOptionInput = QuotePackageInput & {
+  title: string;
+  destination: string;
+  startDate: string;
+  endDate: string;
+  agencyCommission?: { mode: CommissionMode; value: string };
+};
+
+export type QuoteInput = QuotePackageInput & {
   clientId: string;
   /**
    * Sucursal de origen PARA EL EXPEDIENTE, exigida solo cuando el cliente aún
@@ -605,22 +650,15 @@ export type QuoteInput = {
    */
   advisorId?: string;
   quoteType: QuoteType;
-  supplierAgencyId?: string;
   trip: {
     destination: string;
     startDate: string;
     endDate: string;
     passengers: { adults: number; children?: number; travelers?: QuoteTravelerInput[] };
   };
-  serviceLines?: {
-    serviceType: ServiceType;
-    supplierId?: string;
-    description: string;
-  }[];
-  supplierProposal?: { description: string; includes?: string[]; excludes?: string[] };
-  finalPrice: string;
-  managementCommission: { mode: CommissionMode; value: string };
   agencyCommission?: { mode: CommissionMode; value: string } | null;
+  /** Paquetes opcionales. En el PATCH, omitirlos los conserva y `[]` los quita. */
+  options?: QuoteOptionInput[];
   conditions?: string;
   clientNotes?: string;
   /** Aviso de vigencia del precio, visible para el cliente. */
@@ -655,6 +693,9 @@ export type QuoteUpdateInput = Partial<
   validityNote?: string | null;
   internalNotes?: string | null;
 };
+
+/** Mensaje predeterminado: texto libre, no una plantilla aprobada por Meta. */
+export type QuickReply = { id: string; title: string; body: string };
 
 export type StoredFileRef = {
   id: string;
@@ -724,6 +765,8 @@ export type SalePayment = {
 
 export type SaleDetail = SaleSummary & {
   quote: QuoteRef;
+  /** Paquete opcional vendido. `null` = el principal, o venta directa. */
+  quoteOptionTitle: string | null;
   quoteVersionId: string | null;
   /**
    * Zona INTERNA: nunca sale en la factura, el comprobante ni el correo.
@@ -1141,6 +1184,9 @@ export const crmApi = {
     authed<{ id: string; name: string; status: string }[]>("/quote-destinations"),
 
   /** Textos con los que nace una cotización. Editables en cada una. */
+  /** Mensajes predeterminados de la bandeja: solo los activos. */
+  quickReplies: () => authed<QuickReply[]>("/quick-replies"),
+
   quoteDefaults: () =>
     authed<{
       conditions: string | null;
@@ -1351,6 +1397,14 @@ export const crmApi = {
       body: { advisorId },
     }),
 
+  /** Deja el PDF listo para descargar, sin enviarlo ni cambiar el estado. */
+  generateQuotePdf: (id: string, opts: MutationOptions = {}) =>
+    authed<QuoteDetail>(`/quotes/${id}/pdf`, { method: "POST", timeoutMs: 60_000, ...opts }),
+
+  /** El asesor ya entregó el PDF en persona: pasa a "enviada" sin correo. */
+  markQuoteDelivered: (id: string, opts: MutationOptions = {}) =>
+    authed<QuoteDetail>(`/quotes/${id}/entregada`, { method: "POST", ...opts }),
+
   /** Genera el PDF y lo manda; el estado avanza solo si el correo salió. */
   sendQuote: (
     id: string,
@@ -1390,7 +1444,7 @@ export const crmApi = {
   /** Crea UNA venta ligada a la versión aceptada (HU-VEN-02). */
   acceptQuote: (
     quoteId: string,
-    input: { paymentDueDate?: string } = {},
+    input: { paymentDueDate?: string; optionId?: string } = {},
     opts: MutationOptions = {},
   ) =>
     authed<SaleWithConfirmation>(`/quotes/${quoteId}/accept`, {

@@ -22,7 +22,6 @@ function NuevaCotizacion() {
           { label: "Cotizaciones", href: "/cotizaciones" },
           { label: "Nueva", current: true },
         ]}
-        showSearch={false}
       />
       <div className="pagebody">
         <div className="page-h">

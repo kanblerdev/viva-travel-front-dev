@@ -19,15 +19,18 @@ import {
 } from "@/lib/api/crm";
 import {
   CHANNEL_LABEL,
+  SOURCE_CHANNEL_LABEL,
   PIPELINE_STAGE_LABEL,
   type Channel,
   type PipelineStageCode,
+  type SourceChannel,
 } from "@/lib/domain/enums";
 
 const CHANNEL_CLASS: Record<string, string> = {
   whatsapp: "wa",
   messenger: "ms",
   instagram: "ig",
+  walk_in: "",
   other: "",
 };
 
@@ -868,7 +871,7 @@ function CanalVentasCard({ channels }: { channels: Loadable<ChannelsReport> }) {
       key: row.channel,
       label: (
         <span className={`chip ${CHANNEL_CLASS[row.channel] ?? ""}`}>
-          {CHANNEL_LABEL[row.channel as Channel] ?? "Otro"}
+          {SOURCE_CHANNEL_LABEL[row.channel as SourceChannel] ?? "Otro"}
         </span>
       ),
       value: Number(row.revenue),

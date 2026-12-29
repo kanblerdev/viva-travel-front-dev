@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "@/components/Icon";
 import { DialogTitle, todayLocal } from "@/components/DialogTitle";
 import { Modal } from "@/components/Modal";
@@ -30,6 +30,7 @@ import {
   type QuoteType,
 } from "@/lib/domain/enums";
 import { useIdempotencyKey } from "@/lib/hooks/useIdempotencyKey";
+import { usePasteFiles } from "@/lib/hooks/usePasteFiles";
 
 /** Lo que acepta el backend para un archivo adjunto · DM-05. */
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -97,12 +98,13 @@ export function RegistrarPagoModal({
    *
    * Antes era "sin abonos previos → anticipo, si no → pago final", así que el
    * segundo de tres abonos se proponía como *pago final*. Lo que decide es si el
-   * monto cubre el saldo, no cuántos abonos hubo.
+   * monto cubre el saldo, no cuántos abonos hubo: un primer abono por el total
+   * también es un pago final, no un anticipo.
    */
   const activePayments = sale.payments.filter((payment) => !payment.voidedAt).length;
   const suggestedKind: PaymentKind = useMemo(() => {
     if (!validAmount) return activePayments === 0 ? "deposit" : "partial";
-    if (toCents(trimmed) >= balanceCents) return activePayments === 0 ? "deposit" : "final";
+    if (toCents(trimmed) >= balanceCents) return "final";
     return activePayments === 0 ? "deposit" : "partial";
   }, [validAmount, trimmed, balanceCents, activePayments]);
 
@@ -115,6 +117,29 @@ export function RegistrarPagoModal({
   const fileTooBig = receipt !== null && receipt.size > MAX_UPLOAD_BYTES;
   const fileWrongType = receipt !== null && !ACCEPTED_TYPES.includes(receipt.type);
   const fileRejected = fileTooBig || fileWrongType;
+
+  // Ctrl+V: el comprobante suele llegar por WhatsApp y se copia de ahí.
+  const receiptInput = useRef<HTMLInputElement>(null);
+  function clearReceipt() {
+    setReceipt(null);
+    if (receiptInput.current) receiptInput.current.value = "";
+  }
+  usePasteFiles(([file]) => {
+    if (submitting) return;
+    clearReceipt();
+    setReceipt(file);
+  });
+
+  const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
+  useEffect(() => {
+    if (!receipt?.type.startsWith("image/")) {
+      setReceiptPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(receipt);
+    setReceiptPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [receipt]);
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -292,12 +317,36 @@ export function RegistrarPagoModal({
         </label>
         <input
           id="paymentReceipt"
+          ref={receiptInput}
           type="file"
           className="input"
           accept="application/pdf,image/jpeg,image/png"
           onChange={(e) => setReceipt(e.target.files?.[0] ?? null)}
           disabled={submitting}
         />
+        {receipt && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
+            {receiptPreview && (
+              // eslint-disable-next-line @next/next/no-img-element -- vista previa local (blob:)
+              <img
+                src={receiptPreview}
+                alt="Comprobante adjunto"
+                style={{ maxWidth: 140, maxHeight: 100, borderRadius: 8, objectFit: "contain" }}
+              />
+            )}
+            <span style={{ fontSize: 12, minWidth: 0, overflowWrap: "anywhere" }}>
+              {receipt.name}
+            </span>
+            <button
+              type="button"
+              className="btn ghost tiny"
+              onClick={clearReceipt}
+              disabled={submitting}
+            >
+              Quitar
+            </button>
+          </div>
+        )}
         {fileTooBig ? (
           <div className="field-hint is-error">
             <Icon name="target" width={12} height={12} />
@@ -311,8 +360,8 @@ export function RegistrarPagoModal({
         ) : (
           <div className="field-hint">
             <Icon name="doc" width={12} height={12} />
-            Opcional · PDF, JPG o PNG hasta 10 MB. Si falla la carga, el abono se registra
-            igual.
+            Opcional · elegí un PDF, JPG o PNG de hasta 10 MB, o pegá una imagen con
+            Ctrl+V. Si falla la carga, el abono se registra igual.
           </div>
         )}
 

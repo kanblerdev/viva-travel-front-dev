@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -20,6 +20,7 @@ import {
   type ConversationView,
   type InboxMessage,
   type MessagingConnection,
+  type QuickReply,
   type QuoteSummary,
   type SendableTemplate,
   type TeamMember,
@@ -698,6 +699,8 @@ function ConversationPanes({
   const attendsIt = Boolean(user && detail.advisor?.id === user.id);
   // Espejo de la matriz 4.2; el backend lo vuelve a comprobar en cada acción.
   const canHandle = isManager || attendsIt;
+  // Se lo puede quitar el administrador a cada asesor desde el backoffice.
+  const canTransfer = canHandle && user?.canTransferConversations !== false;
   const name = detail.client?.fullName ?? "Contacto sin expediente";
   const deleted = Boolean(detail.deletedAt);
 
@@ -744,7 +747,7 @@ function ConversationPanes({
                 Tomar
               </button>
             )}
-            {!deleted && canHandle && detail.advisor && (
+            {!deleted && canTransfer && detail.advisor && (
               <button type="button" className="btn ghost tiny" disabled={busy} onClick={() => setTransferring(true)}>
                 <Icon name="arrow-right" />
                 Transferir
@@ -1347,6 +1350,9 @@ function ImageViewer({
 
 /* ────────────────────────────── Respuesta ─────────────────────────────────── */
 
+/** Tope de un mensaje de texto en WhatsApp. */
+const MESSAGE_MAX_LENGTH = 4096;
+
 /**
  * Cuadro de respuesta · HU-MSG-10 y HU-MSG-12.
  *
@@ -1372,7 +1378,9 @@ function Composer({
   const [error, setError] = useState<string | null>(null);
   const [usingTemplate, setUsingTemplate] = useState(false);
   const [sharingQuote, setSharingQuote] = useState(false);
+  const [pickingReply, setPickingReply] = useState(false);
   const [attachment, setAttachment] = useState<File | null>(null);
+  const textInput = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   // Un Enter repetido o un reintento tras "no respondió a tiempo" no manda el
   // mismo texto dos veces al cliente: el backend devuelve el primer envío.
@@ -1419,6 +1427,25 @@ function Composer({
     } finally {
       setSending(false);
     }
+  }
+
+  // El campo crece con el texto: un mensaje predeterminado suele traer varias
+  // líneas y hay que poder leerlo entero antes de mandarlo.
+  useLayoutEffect(() => {
+    const field = textInput.current;
+    if (!field) return;
+    field.style.height = "auto";
+    // `scrollHeight` no cuenta el borde; sin sumarlo aparece una barra de sobra.
+    field.style.height = `${field.scrollHeight + 2}px`;
+  }, [text, pickingReply, sharingQuote, attachment, usingTemplate]);
+
+  /** Se agrega a lo ya escrito: elegir uno no puede borrar una respuesta a medias. */
+  function insertReply(body: string) {
+    setPickingReply(false);
+    setText((current) =>
+      (current.trim() ? `${current.trimEnd()}\n${body}` : body).slice(0, MESSAGE_MAX_LENGTH),
+    );
+    window.requestAnimationFrame(() => textInput.current?.focus());
   }
 
   function pickAttachment(file: File | undefined) {
@@ -1482,6 +1509,8 @@ function Composer({
           onCancel={() => setAttachment(null)}
           onSent={handleAttachmentSent}
         />
+      ) : pickingReply && replyWindow.open ? (
+        <QuickReplyPicker onCancel={() => setPickingReply(false)} onPick={insertReply} />
       ) : canShareQuote && sharingQuote ? (
         <QuoteSharer
           conversationId={conversation.id}
@@ -1521,18 +1550,21 @@ function Composer({
         </button>
       ) : (
         <div className="row">
-          <input
+          <textarea
+            ref={textInput}
+            rows={1}
             value={text}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
-              // Enter manda; Shift+Enter se reserva para cuando el campo crezca.
-              if (event.key === "Enter" && !event.shiftKey) {
+              // Enter manda; Shift+Enter baja de línea. Con un acento o una
+              // sugerencia a medio componer, Enter la confirma y no envía.
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void send();
               }
             }}
             disabled={!replyWindow.open || sending}
-            maxLength={4096}
+            maxLength={MESSAGE_MAX_LENGTH}
             placeholder="Escribí tu respuesta…"
             aria-label="Mensaje"
           />
@@ -1544,6 +1576,19 @@ function Composer({
             aria-label="Elegir archivo para adjuntar"
             onChange={(event) => pickAttachment(event.target.files?.[0])}
           />
+          <button
+            type="button"
+            className="composer-attach"
+            aria-label="Usar un mensaje predeterminado"
+            title="Usar un mensaje predeterminado"
+            onClick={() => {
+              setError(null);
+              setPickingReply(true);
+            }}
+            disabled={sending || !replyWindow.open}
+          >
+            <Icon name="tag" />
+          </button>
           <button
             type="button"
             className="composer-attach"
@@ -1617,6 +1662,77 @@ function AttachmentLink({ fileId }: { fileId: string }) {
     <button type="button" className="bubble-media-open" onClick={() => void open()} disabled={busy}>
       {busy ? "Abriendo…" : "Abrir"}
     </button>
+  );
+}
+
+/* ───────────────────────── Mensajes predeterminados ───────────────────────── */
+
+/**
+ * Elegir un mensaje predeterminado.
+ *
+ * Elegirlo lo escribe en el campo, no lo envía: el asesor lo ajusta antes. Se
+ * administran en el backoffice y no son las plantillas de Meta, que son las
+ * únicas que salen con la ventana cerrada.
+ */
+function QuickReplyPicker({
+  onCancel,
+  onPick,
+}: {
+  onCancel: () => void;
+  onPick: (body: string) => void;
+}) {
+  const [replies, setReplies] = useState<QuickReply[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    crmApi
+      .quickReplies()
+      .then((items) => alive && setReplies(items))
+      .catch((caught: unknown) => {
+        if (!alive) return;
+        setReplies([]);
+        setError(
+          caught instanceof ApiError ? caught.message : "No se pudieron cargar los mensajes.",
+        );
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  return (
+    <div className="composer-template">
+      <span className="composer-template-label">Mensajes predeterminados</span>
+      {error && (
+        <div className="composer-error" role="alert">
+          <Icon name="target" width={12} height={12} />
+          <span>{error}</span>
+        </div>
+      )}
+      {replies === null && <p>Cargando mensajes…</p>}
+      {replies?.length === 0 && !error && (
+        <p>
+          Todavía no hay mensajes predeterminados. Un Gerente o un Administrador los crea en el
+          backoffice, en <b>Catálogos → Mensajes</b>.
+        </p>
+      )}
+      {replies && replies.length > 0 && (
+        <ul className="quick-replies">
+          {replies.map((reply) => (
+            <li key={reply.id}>
+              <button type="button" onClick={() => onPick(reply.body)}>
+                <b>{reply.title}</b>
+                <span>{reply.body}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button type="button" className="btn ghost tiny" onClick={onCancel}>
+        Volver
+      </button>
+    </div>
   );
 }
 

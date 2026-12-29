@@ -364,8 +364,7 @@ export function NewProspectModal({
       .catch(() => undefined);
   }, []);
 
-  // DM-14: el backend rechaza el alta sin medio de contacto. Se anticipa acá
-  // para no gastar un viaje al servidor en un error evitable.
+  // Los dos pueden quedar en blanco; solo se avisa lo que eso implica.
   const hasContact = phone.trim() !== "" || email.trim() !== "";
 
   const duplicates = useProbeDuplicates({ fullName, phone, email });
@@ -469,7 +468,7 @@ export function NewProspectModal({
         {!hasContact && (
           <div style={hintStyle}>
             <Icon name="target" width={12} height={12} />
-            Indicá al menos un medio de contacto.
+            Podés guardarlo así, pero sin teléfono ni correo no habrá cómo contactarlo.
           </div>
         )}
 
@@ -631,7 +630,7 @@ export function NewProspectModal({
           <button
             type="submit"
             className="btn primary"
-            disabled={submitting || !hasContact || channel === "" || branchId === ""}
+            disabled={submitting || channel === "" || branchId === ""}
           >
             {submitting ? "Creando…" : "Crear prospecto"}
           </button>

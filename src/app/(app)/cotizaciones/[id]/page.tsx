@@ -23,7 +23,6 @@ export default async function CotizacionPage({
           { label: "Cotizaciones", href: "/cotizaciones" },
           { label: "Detalle", current: true },
         ]}
-        showSearch={false}
       />
       <div className="pagebody">
         <CotizacionView quoteId={id} />

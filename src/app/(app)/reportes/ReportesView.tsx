@@ -22,7 +22,7 @@ import {
   type TrendReport,
   type UtilityReport,
 } from "@/lib/api/crm";
-import { CHANNEL_LABEL, type Channel } from "@/lib/domain/enums";
+import { SOURCE_CHANNEL_LABEL, type SourceChannel } from "@/lib/domain/enums";
 
 type ReportKind =
   | "utilidad"
@@ -863,7 +863,7 @@ function Canales({ report }: { report: ChannelsReport }) {
   const chip = (channel: string) => (
     <>
       <span className={`chip ${CHANNEL_CLASS[channel] ?? ""}`}>
-        {CHANNEL_LABEL[channel as Channel] ?? "Otro"}
+        {SOURCE_CHANNEL_LABEL[channel as SourceChannel] ?? "Otro"}
       </span>
     </>
   );

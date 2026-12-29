@@ -11,6 +11,8 @@ import {
   type ClientSummary,
   type QuoteDetail,
   type QuoteInput,
+  type QuotePackage,
+  type QuotePackageInput,
   type QuoteUpdateInput,
   type Supplier,
   type TeamMember,
@@ -28,6 +30,7 @@ import {
   type ServiceType,
 } from "@/lib/domain/enums";
 import { useIdempotencyKey } from "@/lib/hooks/useIdempotencyKey";
+import { usePasteFiles } from "@/lib/hooks/usePasteFiles";
 import {
   commissionAmount,
   fromCents,
@@ -81,13 +84,22 @@ const emptyRow = (): TravelerRow => ({ name: "", age: "" });
 /** Tope de filas por tipo: espejo de los 60 viajeros que admite el DTO. */
 const TRAVELER_ROWS_MAX = 30;
 
-/** Ajusta las filas al cupo sin perder lo ya escrito. */
-function resizeRows(rows: TravelerRow[], count: number): TravelerRow[] {
-  const size = Math.max(0, Math.min(count, TRAVELER_ROWS_MAX));
-  if (rows.length === size) return rows;
-  return rows.length > size
-    ? rows.slice(0, size)
-    : [...rows, ...Array.from({ length: size - rows.length }, emptyRow)];
+/**
+ * Completa las filas hasta el cupo. Nunca recorta: para cambiar un 3 por un 4
+ * hay que borrar primero, y ese instante en blanco se llevaba los nombres ya
+ * escritos. Lo que sobra queda guardado y `visibleRows` lo oculta.
+ */
+function growRows(rows: TravelerRow[], count: number): TravelerRow[] {
+  const missing = Math.min(count, TRAVELER_ROWS_MAX) - rows.length;
+  return missing > 0 ? [...rows, ...Array.from({ length: missing }, emptyRow)] : rows;
+}
+
+/** Filas que entran en el cupo: las únicas que se muestran, validan y guardan. */
+function visibleRows(draft: Pick<Draft, "adults" | "children" | "adultRows" | "childRows">) {
+  return {
+    adults: draft.adultRows.slice(0, Math.max(0, draft.adults)),
+    children: draft.childRows.slice(0, Math.max(0, draft.children)),
+  };
 }
 
 /** Filas del editor a partir de lo guardado, rellenando hasta el cupo. */
@@ -102,7 +114,7 @@ function rowsFromTravelers(
       name: traveler.name ?? "",
       age: traveler.age === null ? "" : String(traveler.age),
     }));
-  return resizeRows(rows, count);
+  return growRows(rows, count);
 }
 
 /** Edad escrita → número, o `undefined` si está vacía. `null` si no es válida. */
@@ -118,7 +130,34 @@ const ANNEX_MAX_IMAGES = 6;
 const ANNEX_MIME_TYPES = ["image/jpeg", "image/png"];
 const ANNEX_MAX_BYTES = 10 * 1024 * 1024;
 
-type Draft = {
+/** Espejo de QUOTE_MAX_OPTIONS del backend. */
+const MAX_OPTIONS = 3;
+
+/** Lo que se cotiza en un paquete. El principal y cada opción traen lo mismo. */
+type PackageDraft = {
+  supplierAgencyId: string;
+  serviceLines: LineDraft[];
+  proposalDescription: string;
+  includes: string;
+  excludes: string;
+  finalPrice: string;
+  /** Siempre un monto fijo en USD; la de agencia conserva los dos modos. */
+  managementValue: string;
+  agencyMode: CommissionMode;
+  agencyValue: string;
+};
+
+/** Paquete opcional: otra cotización dentro de la misma. */
+type OptionDraft = PackageDraft & {
+  /** Clave local estable, para React. */
+  key: string;
+  title: string;
+  destination: string;
+  startDate: string;
+  endDate: string;
+};
+
+type Draft = PackageDraft & {
   clientId: string;
   /**
    * Sucursal de origen PARA EL EXPEDIENTE · solo cuando el cliente aún no la
@@ -128,7 +167,6 @@ type Draft = {
   /** Vacío = quien cotiza. Solo Gerente y Administrador eligen a otro. */
   advisorId: string;
   quoteType: QuoteType;
-  supplierAgencyId: string;
   destination: string;
   startDate: string;
   endDate: string;
@@ -138,15 +176,7 @@ type Draft = {
   adultRows: TravelerRow[];
   /** Una fila por menor. */
   childRows: TravelerRow[];
-  serviceLines: LineDraft[];
-  proposalDescription: string;
-  includes: string;
-  excludes: string;
-  finalPrice: string;
-  managementMode: CommissionMode;
-  managementValue: string;
-  agencyMode: CommissionMode;
-  agencyValue: string;
+  options: OptionDraft[];
   conditions: string;
   clientNotes: string;
   /**
@@ -163,6 +193,122 @@ type Draft = {
 
 const isoDate = (value: string) => value.slice(0, 10);
 
+const emptyLine = (serviceType: ServiceType): LineDraft => ({
+  serviceType,
+  supplierId: "",
+  description: "",
+  startDate: "",
+  endDate: "",
+});
+
+function emptyPackage(): PackageDraft {
+  return {
+    supplierAgencyId: "",
+    serviceLines: [emptyLine("flight")],
+    proposalDescription: "",
+    includes: "",
+    excludes: "",
+    finalPrice: "",
+    managementValue: "",
+    agencyMode: "percentage",
+    agencyValue: "",
+  };
+}
+
+/** Lo guardado de un paquete, en la forma en que lo edita el formulario. */
+function packageFrom(
+  source: QuotePackage | null | undefined,
+  supplierAgencyId: string | null | undefined,
+): PackageDraft {
+  return {
+    supplierAgencyId: supplierAgencyId ?? "",
+    serviceLines:
+      source?.serviceLines.map((line) => ({
+        serviceType: line.serviceType,
+        supplierId: line.supplierId ?? "",
+        description: line.description,
+        startDate: line.startDate ? isoDate(line.startDate) : "",
+        endDate: line.endDate ? isoDate(line.endDate) : "",
+      })) ?? [],
+    proposalDescription: source?.supplierProposal?.description ?? "",
+    includes: source?.supplierProposal?.includes.join(", ") ?? "",
+    excludes: source?.supplierProposal?.excludes.join(", ") ?? "",
+    finalPrice: source?.pricing.finalPrice ?? "",
+    // El monto y no `value`: una versión vieja en porcentaje se edita ya resuelta.
+    managementValue: source?.commissions.management.amount ?? "",
+    agencyMode: source?.commissions.agency?.mode ?? "percentage",
+    agencyValue: source?.commissions.agency?.value ?? "",
+  };
+}
+
+/** El paquete tal como lo recibe el API. */
+function packageInput(draft: PackageDraft, quoteType: QuoteType): QuotePackageInput {
+  const agency = quoteType === "supplier_package";
+  return {
+    supplierAgencyId: agency ? draft.supplierAgencyId : undefined,
+    serviceLines: agency
+      ? undefined
+      : draft.serviceLines
+          .filter((line) => line.description.trim())
+          .map((line) => ({
+            serviceType: line.serviceType,
+            supplierId: line.supplierId || undefined,
+            description: line.description.trim(),
+            startDate: line.startDate || undefined,
+            endDate: line.endDate || undefined,
+          })),
+    supplierProposal: agency
+      ? {
+          description: draft.proposalDescription.trim(),
+          includes: splitList(draft.includes),
+          excludes: splitList(draft.excludes),
+        }
+      : undefined,
+    finalPrice: draft.finalPrice.trim(),
+    managementCommission: { mode: "fixed", value: draft.managementValue.trim() },
+  };
+}
+
+function agencyCommissionInput(draft: PackageDraft, quoteType: QuoteType) {
+  return quoteType === "supplier_package" && isValidAmount(draft.agencyValue)
+    ? { mode: draft.agencyMode, value: draft.agencyValue.trim() }
+    : undefined;
+}
+
+/** Utilidad en vivo · HU-COT-06. `null` mientras no haya un precio válido. */
+function utilityOf(draft: PackageDraft, quoteType: QuoteType) {
+  if (!isValidAmount(draft.finalPrice)) return null;
+
+  const management = isValidAmount(draft.managementValue)
+    ? fromCents(toCents(draft.managementValue))
+    : "0.00";
+  const agency =
+    quoteType === "supplier_package" && isValidAmount(draft.agencyValue)
+      ? commissionAmount(draft.finalPrice, { mode: draft.agencyMode, value: draft.agencyValue })
+      : "0.00";
+  const total = toCents(management) + toCents(agency);
+
+  return {
+    agency,
+    total: fromCents(total),
+    exceedsPrice: total > toCents(draft.finalPrice),
+  };
+}
+
+/** Lo que le falta a un paquete para poder guardarse. */
+function missingInPackage(draft: PackageDraft, quoteType: QuoteType): string[] {
+  const missing: string[] = [];
+  if (!isValidAmount(draft.finalPrice)) missing.push("el precio final");
+  if (quoteType === "supplier_package") {
+    if (!draft.supplierAgencyId) missing.push("la agencia proveedora");
+    if (!draft.proposalDescription.trim()) missing.push("la propuesta");
+  } else if (draft.serviceLines.every((line) => !line.description.trim())) {
+    missing.push("al menos una línea de servicio");
+  }
+  if (!isValidAmount(draft.managementValue)) missing.push("la comisión de gestión");
+  return missing;
+}
+
 function emptyDraft(clientId: string): Draft {
   const today = new Date();
   const start = new Date(today.getTime() + 30 * 86_400_000);
@@ -173,25 +319,15 @@ function emptyDraft(clientId: string): Draft {
     branchId: "",
     advisorId: "",
     quoteType: "own_package",
-    supplierAgencyId: "",
     destination: "",
     startDate: isoDate(start.toISOString()),
     endDate: isoDate(end.toISOString()),
     adults: 2,
     children: 0,
-    adultRows: resizeRows([], 2),
+    adultRows: growRows([], 2),
     childRows: [],
-    serviceLines: [
-      { serviceType: "flight", supplierId: "", description: "", startDate: "", endDate: "" },
-    ],
-    proposalDescription: "",
-    includes: "",
-    excludes: "",
-    finalPrice: "",
-    managementMode: "percentage",
-    managementValue: "10",
-    agencyMode: "percentage",
-    agencyValue: "",
+    ...emptyPackage(),
+    options: [],
     conditions: "",
     clientNotes: "",
     validityNote: "",
@@ -207,7 +343,6 @@ function draftFromQuote(quote: QuoteDetail): Draft {
     branchId: "",
     advisorId: quote.advisor?.id ?? "",
     quoteType: quote.quoteType,
-    supplierAgencyId: quote.supplierAgency?.id ?? "",
     destination: version?.trip.destination ?? "",
     startDate: isoDate(version?.trip.startDate ?? ""),
     endDate: isoDate(version?.trip.endDate ?? ""),
@@ -223,22 +358,15 @@ function draftFromQuote(quote: QuoteDetail): Draft {
       "child",
       version?.trip.passengers.children ?? 0,
     ),
-    serviceLines:
-      version?.serviceLines.map((line) => ({
-        serviceType: line.serviceType,
-        supplierId: line.supplierId ?? "",
-        description: line.description,
-        startDate: line.startDate ? isoDate(line.startDate) : "",
-        endDate: line.endDate ? isoDate(line.endDate) : "",
-      })) ?? [],
-    proposalDescription: version?.supplierProposal?.description ?? "",
-    includes: version?.supplierProposal?.includes.join(", ") ?? "",
-    excludes: version?.supplierProposal?.excludes.join(", ") ?? "",
-    finalPrice: version?.pricing.finalPrice ?? "",
-    managementMode: version?.commissions.management.mode ?? "percentage",
-    managementValue: version?.commissions.management.value ?? "10",
-    agencyMode: version?.commissions.agency?.mode ?? "percentage",
-    agencyValue: version?.commissions.agency?.value ?? "",
+    ...packageFrom(version, quote.supplierAgency?.id),
+    options: (version?.options ?? []).map((option) => ({
+      key: option.id,
+      title: option.title,
+      destination: option.destination,
+      startDate: isoDate(option.startDate),
+      endDate: isoDate(option.endDate),
+      ...packageFrom(option, option.supplierAgencyId),
+    })),
     conditions: version?.conditions ?? "",
     clientNotes: version?.clientNotes ?? "",
     validityNote: version?.validityNote ?? "",
@@ -440,13 +568,13 @@ export function QuoteEditor({
 
   /* ── Viajeros · 18 oct 2026 ───────────────────────────────────────────────── */
 
-  // Los cupos mandan: cambiar "Adultos" o "Menores" agrega o quita filas, sin
-  // perder lo escrito en las que quedan.
+  // Los cupos mandan: cambiar "Adultos" o "Menores" muestra u oculta filas, sin
+  // perder lo ya escrito.
   function setAdults(count: number) {
     setDraft((prev) => ({
       ...prev,
       adults: count,
-      adultRows: resizeRows(prev.adultRows, count),
+      adultRows: growRows(prev.adultRows, count),
     }));
   }
 
@@ -454,7 +582,7 @@ export function QuoteEditor({
     setDraft((prev) => ({
       ...prev,
       children: count,
-      childRows: resizeRows(prev.childRows, count),
+      childRows: growRows(prev.childRows, count),
     }));
   }
 
@@ -523,22 +651,7 @@ export function QuoteEditor({
 
   // Ctrl+V en cualquier parte del editor: una captura recién tomada es el caso
   // que motivó el anexo. Un pegado de texto sigue su curso normal.
-  const addAnnexImagesRef = useRef(addAnnexImages);
-  addAnnexImagesRef.current = addAnnexImages;
-
-  useEffect(() => {
-    function onPaste(event: ClipboardEvent) {
-      const files = Array.from(event.clipboardData?.items ?? [])
-        .filter((item) => item.kind === "file")
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => Boolean(file));
-      if (files.length === 0) return;
-      event.preventDefault();
-      addAnnexImagesRef.current(files);
-    }
-    document.addEventListener("paste", onPaste);
-    return () => document.removeEventListener("paste", onPaste);
-  }, []);
+  usePasteFiles(addAnnexImages);
 
   // Vista previa de las imágenes ya guardadas: URL firmada, pedida una sola vez.
   const annexImages = draft.annexImages;
@@ -656,35 +769,8 @@ export function QuoteEditor({
 
   /* ── Cálculo en vivo de la zona interna · HU-COT-06 ───────────────────────── */
 
-  const utility = useMemo(() => {
-    if (!isValidAmount(draft.finalPrice)) return null;
-
-    const management = isValidAmount(draft.managementValue)
-      ? commissionAmount(draft.finalPrice, {
-          mode: draft.managementMode,
-          value: draft.managementValue,
-        })
-      : "0.00";
-
-    const agency =
-      draft.quoteType === "supplier_package" && isValidAmount(draft.agencyValue)
-        ? commissionAmount(draft.finalPrice, {
-            mode: draft.agencyMode,
-            value: draft.agencyValue,
-          })
-        : "0.00";
-
-    return {
-      management,
-      agency,
-      total: fromCents(toCents(management) + toCents(agency)),
-    };
-  }, [draft]);
-
-  const exceedsPrice =
-    utility !== null && toCents(utility.total) > toCents(draft.finalPrice || "0");
-
-  const agencies = suppliers.filter((s) => s.type === "agency");
+  const utility = utilityOf(draft, draft.quoteType);
+  const exceedsPrice = utility?.exceedsPrice ?? false;
 
   /**
    * Reabrir una vencida exige vigencia futura, y el backend lo rechaza.
@@ -696,13 +782,14 @@ export function QuoteEditor({
   if (!draft.clientId) missing.push("el cliente");
   if (needsBranch && !draft.branchId) missing.push("la sucursal de origen");
   if (!draft.destination.trim()) missing.push("el destino");
-  if (!isValidAmount(draft.finalPrice)) missing.push("el precio final");
-  if (draft.quoteType === "supplier_package") {
-    if (!draft.supplierAgencyId) missing.push("la agencia proveedora");
-    if (!draft.proposalDescription.trim()) missing.push("la propuesta");
-  } else if (draft.serviceLines.every((line) => !line.description.trim())) {
-    missing.push("al menos una línea de servicio");
-  }
+  missing.push(...missingInPackage(draft, draft.quoteType));
+  draft.options.forEach((option, index) => {
+    const gaps = missingInPackage(option, draft.quoteType);
+    if (!option.destination.trim()) gaps.unshift("el destino");
+    if (option.title.trim().length < 2) gaps.unshift("el nombre");
+    if (!option.startDate || !option.endDate) gaps.push("las fechas");
+    missing.push(...gaps.map((gap) => `${gap} de la opción ${index + 1}`));
+  });
 
   /**
    * Avisos de fecha y pasajeros · hallazgo E3.
@@ -715,8 +802,18 @@ export function QuoteEditor({
   if (draft.startDate && draft.endDate && draft.endDate < draft.startDate) {
     problems.push("El regreso no puede ser anterior a la salida.");
   }
+  draft.options.forEach((option, index) => {
+    const name = option.title.trim() || `La opción ${index + 1}`;
+    if (option.startDate && option.endDate && option.endDate < option.startDate) {
+      problems.push(`${name}: el regreso no puede ser anterior a la salida.`);
+    }
+    if (utilityOf(option, draft.quoteType)?.exceedsPrice) {
+      problems.push(`${name}: la utilidad supera el precio final.`);
+    }
+  });
   if (draft.adults < 1) problems.push("Tiene que viajar al menos un adulto.");
-  if ([...draft.adultRows, ...draft.childRows].some((row) => parseAge(row.age) === null)) {
+  const travelerRows = visibleRows(draft);
+  if ([...travelerRows.adults, ...travelerRows.children].some((row) => parseAge(row.age) === null)) {
     problems.push("Revisá las edades de los viajeros: van de 0 a 120 años.");
   }
 
@@ -726,8 +823,16 @@ export function QuoteEditor({
       branchId: needsBranch ? draft.branchId || undefined : undefined,
       advisorId: draft.advisorId || undefined,
       quoteType: draft.quoteType,
-      supplierAgencyId:
-        draft.quoteType === "supplier_package" ? draft.supplierAgencyId : undefined,
+      ...packageInput(draft, draft.quoteType),
+      agencyCommission: agencyCommissionInput(draft, draft.quoteType) ?? null,
+      options: draft.options.map((option) => ({
+        title: option.title.trim(),
+        destination: option.destination.trim(),
+        startDate: option.startDate,
+        endDate: option.endDate,
+        ...packageInput(option, draft.quoteType),
+        agencyCommission: agencyCommissionInput(option, draft.quoteType),
+      })),
       trip: {
         destination: draft.destination.trim(),
         startDate: draft.startDate,
@@ -737,8 +842,8 @@ export function QuoteEditor({
           children: draft.children,
           // Solo las filas con algún dato; el backend vuelve a filtrar igual.
           travelers: [
-            ...draft.adultRows.map((row) => ({ kind: "adult" as const, ...row })),
-            ...draft.childRows.map((row) => ({ kind: "child" as const, ...row })),
+            ...travelerRows.adults.map((row) => ({ kind: "adult" as const, ...row })),
+            ...travelerRows.children.map((row) => ({ kind: "child" as const, ...row })),
           ]
             .filter((row) => row.name.trim() || row.age.trim())
             .map((row) => ({
@@ -748,35 +853,6 @@ export function QuoteEditor({
             })),
         },
       },
-      serviceLines:
-        draft.quoteType === "own_package"
-          ? draft.serviceLines
-              .filter((line) => line.description.trim())
-              .map((line) => ({
-                serviceType: line.serviceType,
-                supplierId: line.supplierId || undefined,
-                description: line.description.trim(),
-                startDate: line.startDate || undefined,
-                endDate: line.endDate || undefined,
-              }))
-          : undefined,
-      supplierProposal:
-        draft.quoteType === "supplier_package"
-          ? {
-              description: draft.proposalDescription.trim(),
-              includes: splitList(draft.includes),
-              excludes: splitList(draft.excludes),
-            }
-          : undefined,
-      finalPrice: draft.finalPrice.trim(),
-      managementCommission: {
-        mode: draft.managementMode,
-        value: draft.managementValue.trim() || "0",
-      },
-      agencyCommission:
-        draft.quoteType === "supplier_package" && isValidAmount(draft.agencyValue)
-          ? { mode: draft.agencyMode, value: draft.agencyValue.trim() }
-          : null,
       conditions: draft.conditions.trim() || undefined,
       clientNotes: draft.clientNotes.trim() || undefined,
       validityNote: draft.validityNote.trim() || undefined,
@@ -802,6 +878,8 @@ export function QuoteEditor({
       finalPrice: payload.finalPrice,
       managementCommission: payload.managementCommission,
       agencyCommission: payload.agencyCommission ?? null,
+      // Siempre viaja: el arreglo vacío es lo que quita las opciones.
+      options: payload.options ?? [],
       conditions: draft.conditions.trim() || null,
       clientNotes: draft.clientNotes.trim() || null,
       validityNote: draft.validityNote.trim() || null,
@@ -848,25 +926,46 @@ export function QuoteEditor({
     }
   }
 
-  /* ── Líneas de servicio · HU-COT-03 ───────────────────────────────────────── */
+  /* ── Paquetes opcionales ──────────────────────────────────────────────────── */
 
-  function updateLine(index: number, patch: Partial<LineDraft>) {
+  function addOption() {
     setDraft((prev) => ({
       ...prev,
-      serviceLines: prev.serviceLines.map((line, i) =>
-        i === index ? { ...line, ...patch } : line,
+      options: [
+        ...prev.options,
+        {
+          ...emptyPackage(),
+          key: `nueva-${Date.now()}-${prev.options.length}`,
+          title: "",
+          // Lo habitual es comparar el mismo viaje: se parte de su destino,
+          // fechas y agencia, y se cambia lo que haga falta.
+          destination: prev.destination,
+          startDate: prev.startDate,
+          endDate: prev.endDate,
+          supplierAgencyId: prev.supplierAgencyId,
+        },
+      ],
+    }));
+  }
+
+  function updateOption(key: string, patch: Partial<OptionDraft>) {
+    setDraft((prev) => ({
+      ...prev,
+      options: prev.options.map((option) =>
+        option.key === key ? { ...option, ...patch } : option,
       ),
     }));
   }
 
-  function moveLine(index: number, direction: -1 | 1) {
-    const target = index + direction;
-    if (target < 0 || target >= draft.serviceLines.length) return;
-    setDraft((prev) => {
-      const lines = [...prev.serviceLines];
-      [lines[index], lines[target]] = [lines[target], lines[index]];
-      return { ...prev, serviceLines: lines };
-    });
+  function removeOption(option: OptionDraft) {
+    const hasContent = option.title.trim() || option.finalPrice.trim();
+    if (hasContent && !window.confirm(`¿Quitar "${option.title.trim() || "esta opción"}"?`)) {
+      return;
+    }
+    setDraft((prev) => ({
+      ...prev,
+      options: prev.options.filter((candidate) => candidate.key !== option.key),
+    }));
   }
 
   return (
@@ -1120,7 +1219,8 @@ export function QuoteEditor({
                 type="number"
                 min={0}
                 className="input"
-                value={draft.children}
+                placeholder="0"
+                value={draft.children === 0 ? "" : draft.children}
                 onChange={(e) => setChildren(e.target.value === "" ? 0 : Number(e.target.value))}
                 disabled={submitting}
               />
@@ -1129,14 +1229,14 @@ export function QuoteEditor({
 
           {/* Viajeros · 18 oct 2026: una fila por cupo, con nombre y edad
               opcionales. El titular del expediente es el adulto 1. */}
-          {(draft.adultRows.length > 0 || draft.childRows.length > 0) && (
+          {(travelerRows.adults.length > 0 || travelerRows.children.length > 0) && (
             <div style={{ marginTop: 14 }}>
               <div className="label">
                 Viajeros{" "}
                 <span style={{ fontWeight: 500, color: "var(--text-mute)" }}>· opcional</span>
               </div>
               <div style={{ display: "grid", gap: 8 }}>
-                {draft.adultRows.map((row, index) => (
+                {travelerRows.adults.map((row, index) => (
                   <TravelerRowFields
                     key={`adult-${index}`}
                     label={index === 0 ? "Titular" : `Adulto ${index + 1}`}
@@ -1145,7 +1245,7 @@ export function QuoteEditor({
                     onChange={(patch) => updateTraveler("adult", index, patch)}
                   />
                 ))}
-                {draft.childRows.map((row, index) => (
+                {travelerRows.children.map((row, index) => (
                   <TravelerRowFields
                     key={`child-${index}`}
                     label={`Menor ${index + 1}`}
@@ -1164,234 +1264,23 @@ export function QuoteEditor({
         </div>
 
         {/* Contenido según el tipo · HU-COT-03 y HU-COT-04 */}
-        {draft.quoteType === "own_package" ? (
-          <div className="card">
-            <div className="card-h">
-              <span className="ttl">Servicios incluidos</span>
-              <button
-                type="button"
-                className="btn ghost tiny"
-                disabled={submitting}
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    serviceLines: [
-                      ...prev.serviceLines,
-                      {
-                        serviceType: "hotel",
-                        supplierId: "",
-                        description: "",
-                        startDate: "",
-                        endDate: "",
-                      },
-                    ],
-                  }))
-                }
-              >
-                <Icon name="plus" />
-                Agregar
-              </button>
-            </div>
-
-            {draft.serviceLines.length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--text-mute)" }}>
-                Agregá al menos un servicio: son las líneas que verá el cliente.
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {draft.serviceLines.map((line, index) => (
-                  <div key={index} className="qline">
-                    <select
-                      className="input"
-                      value={line.serviceType}
-                      onChange={(e) =>
-                        updateLine(index, { serviceType: e.target.value as ServiceType })
-                      }
-                      disabled={submitting}
-                      aria-label={`Tipo de servicio ${index + 1}`}
-                    >
-                      {SERVICE_TYPES.map((service) => (
-                        <option key={service} value={service}>
-                          {SERVICE_TYPE_LABEL[service]}
-                        </option>
-                      ))}
-                    </select>
-
-                    <input
-                      className="input"
-                      value={line.description}
-                      onChange={(e) => updateLine(index, { description: e.target.value })}
-                      placeholder="Vuelo SAL–CUN ida y vuelta, equipaje incluido"
-                      disabled={submitting}
-                      aria-label={`Descripción ${index + 1}`}
-                    />
-
-                    <select
-                      className="input"
-                      value={line.supplierId}
-                      onChange={(e) => updateLine(index, { supplierId: e.target.value })}
-                      disabled={submitting}
-                      aria-label={`Proveedor ${index + 1}`}
-                    >
-                      <option value="">Sin proveedor</option>
-                      {suppliers
-                        .filter(
-                          (s) =>
-                            s.type === "tourism_service" &&
-                            s.serviceTypes.includes(line.serviceType),
-                        )
-                        .map((supplier) => (
-                          <option key={supplier.id} value={supplier.id}>
-                            {supplier.name}
-                          </option>
-                        ))}
-                    </select>
-
-                    {/* Plegadas hasta que se piden: la mayoría de las líneas no
-                        las necesita y desplegarlas siempre ensancharía la fila
-                        para todo el mundo. */}
-                    <details className="qline-dates">
-                      <summary aria-label={`Fechas del servicio ${index + 1}`}>
-                        <Icon name="calendar" width={12} height={12} />
-                        {line.startDate || line.endDate ? "Con fechas" : "Fechas"}
-                      </summary>
-                      <div className="qline-dates-body">
-                        <label className="label" htmlFor={`lineStart-${index}`}>
-                          Desde
-                        </label>
-                        <input
-                          id={`lineStart-${index}`}
-                          type="date"
-                          className="input"
-                          value={line.startDate}
-                          onChange={(e) => updateLine(index, { startDate: e.target.value })}
-                          disabled={submitting}
-                        />
-                        <label className="label" htmlFor={`lineEnd-${index}`}>
-                          Hasta
-                        </label>
-                        <input
-                          id={`lineEnd-${index}`}
-                          type="date"
-                          className="input"
-                          value={line.endDate}
-                          onChange={(e) => updateLine(index, { endDate: e.target.value })}
-                          disabled={submitting}
-                        />
-                      </div>
-                    </details>
-
-                    <span className="qline-actions" style={{ display: "flex", gap: 4 }}>
-                      <button
-                        type="button"
-                        className="iconbtn"
-                        onClick={() => moveLine(index, -1)}
-                        disabled={submitting || index === 0}
-                        aria-label="Subir"
-                      >
-                        <Icon name="arrow-up" />
-                      </button>
-                      <button
-                        type="button"
-                        className="iconbtn"
-                        onClick={() => moveLine(index, 1)}
-                        disabled={submitting || index === draft.serviceLines.length - 1}
-                        aria-label="Bajar"
-                      >
-                        <Icon name="arrow-down" />
-                      </button>
-                      <button
-                        type="button"
-                        className="iconbtn"
-                        onClick={() =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            serviceLines: prev.serviceLines.filter((_, i) => i !== index),
-                          }))
-                        }
-                        disabled={submitting}
-                        aria-label="Quitar"
-                      >
-                        <Icon name="trash" />
-                      </button>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+        <div className="card">
+          <div className="card-h">
+            <span className="ttl">
+              {draft.quoteType === "own_package" ? "Servicios incluidos" : "Propuesta de la agencia"}
+            </span>
+            {draft.options.length > 0 && <AdvisorPick />}
           </div>
-        ) : (
-          <div className="card">
-            <div className="card-h">
-              <span className="ttl">Propuesta de la agencia</span>
-            </div>
-
-            <label className="label" htmlFor="supplierAgencyId">
-              Agencia proveedora *
-            </label>
-            <select
-              id="supplierAgencyId"
-              className="input"
-              value={draft.supplierAgencyId}
-              onChange={(e) => set("supplierAgencyId", e.target.value)}
-              disabled={submitting || editing}
-            >
-              <option value="">Elegí la agencia…</option>
-              {agencies.map((agency) => (
-                <option key={agency.id} value={agency.id}>
-                  {agency.name}
-                </option>
-              ))}
-            </select>
-
-            <label className="label" htmlFor="proposalDescription" style={{ marginTop: 14 }}>
-              Descripción del paquete *
-            </label>
-            <textarea
-              id="proposalDescription"
-              className="input"
-              rows={3}
-              style={{ resize: "vertical", lineHeight: 1.6 }}
-              value={draft.proposalDescription}
-              onChange={(e) => set("proposalDescription", e.target.value)}
-              placeholder="Paquete todo incluido 7 noches en hotel 5 estrellas…"
-              disabled={submitting}
-            />
-
-            <div className="modal-grid" style={{ marginTop: 14 }}>
-              <div>
-                <label className="label" htmlFor="includes">
-                  Incluye
-                </label>
-                <input
-                  id="includes"
-                  className="input"
-                  value={draft.includes}
-                  onChange={(e) => set("includes", e.target.value)}
-                  placeholder="Vuelo, Hotel, Traslados"
-                  disabled={submitting}
-                />
-              </div>
-              <div>
-                <label className="label" htmlFor="excludes">
-                  No incluye
-                </label>
-                <input
-                  id="excludes"
-                  className="input"
-                  value={draft.excludes}
-                  onChange={(e) => set("excludes", e.target.value)}
-                  placeholder="Seguro de viaje, propinas"
-                  disabled={submitting}
-                />
-              </div>
-            </div>
-            <div style={hint}>
-              <Icon name="tag" width={12} height={12} />
-              Separá cada punto con una coma.
-            </div>
-          </div>
-        )}
+          <PackageContent
+            idPrefix=""
+            quoteType={draft.quoteType}
+            value={draft}
+            suppliers={suppliers}
+            agencyLocked={editing}
+            disabled={submitting}
+            onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+          />
+        </div>
 
         {/* Zona visible al cliente */}
         <div className="card">
@@ -1624,65 +1513,13 @@ export function QuoteEditor({
             </span>
           </div>
 
-          <div className="modal-grid">
-            <div>
-              <label className="label" htmlFor="finalPrice">
-                Precio final al cliente (USD) *
-              </label>
-              <input
-                id="finalPrice"
-                className="input"
-                inputMode="decimal"
-                required
-                value={draft.finalPrice}
-                onChange={(e) => set("finalPrice", e.target.value)}
-                placeholder="2500.00"
-                disabled={submitting}
-              />
-            </div>
-            <div>
-              <label className="label">Utilidad total</label>
-              <div
-                className="input"
-                style={{
-                  fontWeight: 800,
-                  color: exceedsPrice ? "var(--red)" : "var(--green)",
-                  background: "var(--bg-app)",
-                }}
-              >
-                {utility ? `$${utility.total}` : "—"}
-              </div>
-            </div>
-          </div>
-
-          <CommissionRow
-            title="Comisión de gestión"
-            mode={draft.managementMode}
-            value={draft.managementValue}
-            amount={utility?.management ?? null}
+          <PackagePricing
+            idPrefix=""
+            quoteType={draft.quoteType}
+            value={draft}
             disabled={submitting}
-            onMode={(mode) => set("managementMode", mode)}
-            onValue={(value) => set("managementValue", value)}
+            onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
           />
-
-          {draft.quoteType === "supplier_package" && (
-            <CommissionRow
-              title="Comisión de la agencia"
-              mode={draft.agencyMode}
-              value={draft.agencyValue}
-              amount={utility?.agency ?? null}
-              disabled={submitting}
-              onMode={(mode) => set("agencyMode", mode)}
-              onValue={(value) => set("agencyValue", value)}
-            />
-          )}
-
-          {exceedsPrice && (
-            <div className="auth-alert error" style={{ marginTop: 14 }}>
-              <Icon name="target" />
-              <div>La utilidad supera el precio final. Revisá las comisiones.</div>
-            </div>
-          )}
 
           <label className="label" htmlFor="internalNotes" style={{ marginTop: 14 }}>
             Notas internas
@@ -1697,6 +1534,43 @@ export function QuoteEditor({
             placeholder="Margen negociable hasta 8 %, el cliente pidió salida por la mañana…"
             disabled={submitting}
           />
+        </div>
+
+        {/* Paquetes opcionales */}
+        <div className="card">
+          <div className="card-h">
+            <span className="ttl">Otras opciones para el cliente</span>
+            {draft.options.length < MAX_OPTIONS && (
+              <button
+                type="button"
+                className="btn ghost tiny"
+                onClick={addOption}
+                disabled={submitting}
+              >
+                <Icon name="plus" />
+                Agregar opción
+              </button>
+            )}
+          </div>
+
+          <div style={{ fontSize: 13, color: "var(--text-mute)", lineHeight: 1.6 }}>
+            {draft.options.length === 0
+              ? "Opcional. Ofrecé hasta tres paquetes alternativos en la misma cotización, cada uno con su precio. El de arriba queda marcado con una estrella como tu propuesta."
+              : "El paquete de arriba sale primero, con la estrella. Al aceptar se elige cuál compró el cliente."}
+          </div>
+
+          {draft.options.map((option, index) => (
+            <OptionEditor
+              key={option.key}
+              index={index}
+              option={option}
+              quoteType={draft.quoteType}
+              suppliers={suppliers}
+              disabled={submitting}
+              onChange={(patch) => updateOption(option.key, patch)}
+              onRemove={() => removeOption(option)}
+            />
+          ))}
         </div>
 
         {problems.length > 0 && (
@@ -1750,6 +1624,468 @@ export function QuoteEditor({
           .filter((url): url is string => Boolean(url))}
       />
     </form>
+  );
+}
+
+/** Marca del paquete principal: el cliente la ve con la misma estrella. */
+function AdvisorPick() {
+  return (
+    <span className="chip orange">
+      <Icon name="star" width={11} height={11} />
+      La propuesta de tu asesor de viajes
+    </span>
+  );
+}
+
+/**
+ * Contenido de un paquete: servicios propios o propuesta de agencia.
+ *
+ * Lo usan el principal y cada opción; `idPrefix` evita ids repetidos.
+ */
+function PackageContent({
+  idPrefix,
+  quoteType,
+  value,
+  suppliers,
+  agencyLocked,
+  disabled,
+  onChange,
+}: {
+  idPrefix: string;
+  quoteType: QuoteType;
+  value: PackageDraft;
+  suppliers: Supplier[];
+  /** La agencia del principal no se cambia después de crear la cotización. */
+  agencyLocked: boolean;
+  disabled: boolean;
+  onChange: (patch: Partial<PackageDraft>) => void;
+}) {
+  const agencies = suppliers.filter((supplier) => supplier.type === "agency");
+
+  function updateLine(index: number, patch: Partial<LineDraft>) {
+    onChange({
+      serviceLines: value.serviceLines.map((line, i) =>
+        i === index ? { ...line, ...patch } : line,
+      ),
+    });
+  }
+
+  function moveLine(index: number, direction: -1 | 1) {
+    const target = index + direction;
+    if (target < 0 || target >= value.serviceLines.length) return;
+    const lines = [...value.serviceLines];
+    [lines[index], lines[target]] = [lines[target], lines[index]];
+    onChange({ serviceLines: lines });
+  }
+
+  if (quoteType === "own_package") {
+    return (
+      <>
+        {value.serviceLines.length === 0 ? (
+          <div style={{ fontSize: 13, color: "var(--text-mute)" }}>
+            Agregá al menos un servicio: son las líneas que verá el cliente.
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {value.serviceLines.map((line, index) => (
+              <div key={index} className="qline">
+                <select
+                  className="input"
+                  value={line.serviceType}
+                  onChange={(e) =>
+                    updateLine(index, { serviceType: e.target.value as ServiceType })
+                  }
+                  disabled={disabled}
+                  aria-label={`Tipo de servicio ${index + 1}`}
+                >
+                  {SERVICE_TYPES.map((service) => (
+                    <option key={service} value={service}>
+                      {SERVICE_TYPE_LABEL[service]}
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  className="input"
+                  value={line.description}
+                  onChange={(e) => updateLine(index, { description: e.target.value })}
+                  placeholder="Vuelo SAL–CUN ida y vuelta, equipaje incluido"
+                  disabled={disabled}
+                  aria-label={`Descripción ${index + 1}`}
+                />
+
+                <select
+                  className="input"
+                  value={line.supplierId}
+                  onChange={(e) => updateLine(index, { supplierId: e.target.value })}
+                  disabled={disabled}
+                  aria-label={`Proveedor ${index + 1}`}
+                >
+                  <option value="">Sin proveedor</option>
+                  {suppliers
+                    .filter(
+                      (s) =>
+                        s.type === "tourism_service" &&
+                        s.serviceTypes.includes(line.serviceType),
+                    )
+                    .map((supplier) => (
+                      <option key={supplier.id} value={supplier.id}>
+                        {supplier.name}
+                      </option>
+                    ))}
+                </select>
+
+                {/* Plegadas hasta que se piden: la mayoría de las líneas no
+                    las necesita y desplegarlas siempre ensancharía la fila
+                    para todo el mundo. */}
+                <details className="qline-dates">
+                  <summary aria-label={`Fechas del servicio ${index + 1}`}>
+                    <Icon name="calendar" width={12} height={12} />
+                    {line.startDate || line.endDate ? "Con fechas" : "Fechas"}
+                  </summary>
+                  <div className="qline-dates-body">
+                    <label className="label" htmlFor={`${idPrefix}lineStart-${index}`}>
+                      Desde
+                    </label>
+                    <input
+                      id={`${idPrefix}lineStart-${index}`}
+                      type="date"
+                      className="input"
+                      value={line.startDate}
+                      onChange={(e) => updateLine(index, { startDate: e.target.value })}
+                      disabled={disabled}
+                    />
+                    <label className="label" htmlFor={`${idPrefix}lineEnd-${index}`}>
+                      Hasta
+                    </label>
+                    <input
+                      id={`${idPrefix}lineEnd-${index}`}
+                      type="date"
+                      className="input"
+                      value={line.endDate}
+                      onChange={(e) => updateLine(index, { endDate: e.target.value })}
+                      disabled={disabled}
+                    />
+                  </div>
+                </details>
+
+                <span className="qline-actions" style={{ display: "flex", gap: 4 }}>
+                  <button
+                    type="button"
+                    className="iconbtn"
+                    onClick={() => moveLine(index, -1)}
+                    disabled={disabled || index === 0}
+                    aria-label="Subir"
+                  >
+                    <Icon name="arrow-up" />
+                  </button>
+                  <button
+                    type="button"
+                    className="iconbtn"
+                    onClick={() => moveLine(index, 1)}
+                    disabled={disabled || index === value.serviceLines.length - 1}
+                    aria-label="Bajar"
+                  >
+                    <Icon name="arrow-down" />
+                  </button>
+                  <button
+                    type="button"
+                    className="iconbtn"
+                    onClick={() =>
+                      onChange({
+                        serviceLines: value.serviceLines.filter((_, i) => i !== index),
+                      })
+                    }
+                    disabled={disabled}
+                    aria-label="Quitar"
+                  >
+                    <Icon name="trash" />
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        <button
+          type="button"
+          className="btn ghost tiny"
+          style={{ marginTop: 12 }}
+          disabled={disabled}
+          onClick={() =>
+            onChange({ serviceLines: [...value.serviceLines, emptyLine("hotel")] })
+          }
+        >
+          <Icon name="plus" />
+          Agregar servicio
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <label className="label" htmlFor={`${idPrefix}supplierAgencyId`}>
+        Agencia proveedora *
+      </label>
+      <select
+        id={`${idPrefix}supplierAgencyId`}
+        className="input"
+        value={value.supplierAgencyId}
+        onChange={(e) => onChange({ supplierAgencyId: e.target.value })}
+        disabled={disabled || agencyLocked}
+      >
+        <option value="">Elegí la agencia…</option>
+        {agencies.map((agency) => (
+          <option key={agency.id} value={agency.id}>
+            {agency.name}
+          </option>
+        ))}
+      </select>
+
+      <label className="label" htmlFor={`${idPrefix}proposalDescription`} style={{ marginTop: 14 }}>
+        Descripción del paquete *
+      </label>
+      <textarea
+        id={`${idPrefix}proposalDescription`}
+        className="input"
+        rows={3}
+        style={{ resize: "vertical", lineHeight: 1.6 }}
+        value={value.proposalDescription}
+        onChange={(e) => onChange({ proposalDescription: e.target.value })}
+        placeholder="Paquete todo incluido 7 noches en hotel 5 estrellas…"
+        disabled={disabled}
+      />
+
+      <div className="modal-grid" style={{ marginTop: 14 }}>
+        <div>
+          <label className="label" htmlFor={`${idPrefix}includes`}>
+            Incluye
+          </label>
+          <input
+            id={`${idPrefix}includes`}
+            className="input"
+            value={value.includes}
+            onChange={(e) => onChange({ includes: e.target.value })}
+            placeholder="Vuelo, Hotel, Traslados"
+            disabled={disabled}
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor={`${idPrefix}excludes`}>
+            No incluye
+          </label>
+          <input
+            id={`${idPrefix}excludes`}
+            className="input"
+            value={value.excludes}
+            onChange={(e) => onChange({ excludes: e.target.value })}
+            placeholder="Seguro de viaje, propinas"
+            disabled={disabled}
+          />
+        </div>
+      </div>
+      <div style={hint}>
+        <Icon name="tag" width={12} height={12} />
+        Separá cada punto con una coma.
+      </div>
+    </>
+  );
+}
+
+/** Precio, utilidad y comisiones de un paquete. Zona INTERNA. */
+function PackagePricing({
+  idPrefix,
+  quoteType,
+  value,
+  disabled,
+  onChange,
+}: {
+  idPrefix: string;
+  quoteType: QuoteType;
+  value: PackageDraft;
+  disabled: boolean;
+  onChange: (patch: Partial<PackageDraft>) => void;
+}) {
+  const utility = utilityOf(value, quoteType);
+  const exceedsPrice = utility?.exceedsPrice ?? false;
+
+  return (
+    <>
+      <div className="modal-grid">
+        <div>
+          <label className="label" htmlFor={`${idPrefix}finalPrice`}>
+            Precio final al cliente (USD) *
+          </label>
+          <input
+            id={`${idPrefix}finalPrice`}
+            className="input"
+            inputMode="decimal"
+            required
+            value={value.finalPrice}
+            onChange={(e) => onChange({ finalPrice: e.target.value })}
+            placeholder="2500.00"
+            disabled={disabled}
+          />
+        </div>
+        <div>
+          <label className="label">Utilidad total</label>
+          <div
+            className="input"
+            style={{
+              fontWeight: 800,
+              color: exceedsPrice ? "var(--red)" : "var(--green)",
+              background: "var(--bg-app)",
+            }}
+          >
+            {utility ? `$${utility.total}` : "—"}
+          </div>
+        </div>
+      </div>
+
+      <label className="label" htmlFor={`${idPrefix}managementValue`} style={{ marginTop: 14 }}>
+        Comisión de gestión (USD) *
+      </label>
+      <input
+        id={`${idPrefix}managementValue`}
+        className="input"
+        inputMode="decimal"
+        value={value.managementValue}
+        onChange={(e) => onChange({ managementValue: e.target.value })}
+        placeholder="150.00"
+        disabled={disabled}
+      />
+
+      {quoteType === "supplier_package" && (
+        <CommissionRow
+          title="Comisión de la agencia"
+          mode={value.agencyMode}
+          value={value.agencyValue}
+          amount={utility?.agency ?? null}
+          disabled={disabled}
+          onMode={(mode) => onChange({ agencyMode: mode })}
+          onValue={(value) => onChange({ agencyValue: value })}
+        />
+      )}
+
+      {exceedsPrice && (
+        <div className="auth-alert error" style={{ marginTop: 14 }}>
+          <Icon name="target" />
+          <div>La utilidad supera el precio final. Revisá las comisiones.</div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Editor de un paquete opcional. */
+function OptionEditor({
+  index,
+  option,
+  quoteType,
+  suppliers,
+  disabled,
+  onChange,
+  onRemove,
+}: {
+  index: number;
+  option: OptionDraft;
+  quoteType: QuoteType;
+  suppliers: Supplier[];
+  disabled: boolean;
+  onChange: (patch: Partial<OptionDraft>) => void;
+  onRemove: () => void;
+}) {
+  const id = `option-${index}-`;
+
+  return (
+    <section className="qoption" aria-label={`Opción ${index + 1}`}>
+      <div className="card-h">
+        <span className="ttl">Opción {index + 1}</span>
+        <button type="button" className="btn ghost tiny" onClick={onRemove} disabled={disabled}>
+          <Icon name="trash" />
+          Quitar opción
+        </button>
+      </div>
+
+      <div className="modal-grid">
+        <div>
+          <label className="label" htmlFor={`${id}title`}>
+            Nombre de la opción *
+          </label>
+          <input
+            id={`${id}title`}
+            className="input"
+            value={option.title}
+            onChange={(e) => onChange({ title: e.target.value })}
+            placeholder="Opción económica"
+            maxLength={80}
+            disabled={disabled}
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor={`${id}destination`}>
+            Destino *
+          </label>
+          <input
+            id={`${id}destination`}
+            className="input"
+            list="destino-sugerencias"
+            value={option.destination}
+            onChange={(e) => onChange({ destination: e.target.value })}
+            maxLength={120}
+            disabled={disabled}
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor={`${id}startDate`}>
+            Salida *
+          </label>
+          <input
+            id={`${id}startDate`}
+            type="date"
+            className="input"
+            value={option.startDate}
+            onChange={(e) => onChange({ startDate: e.target.value })}
+            disabled={disabled}
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor={`${id}endDate`}>
+            Regreso *
+          </label>
+          <input
+            id={`${id}endDate`}
+            type="date"
+            className="input"
+            value={option.endDate}
+            onChange={(e) => onChange({ endDate: e.target.value })}
+            disabled={disabled}
+          />
+        </div>
+      </div>
+
+      <div className="qoption-part">
+        <PackageContent
+          idPrefix={id}
+          quoteType={quoteType}
+          value={option}
+          suppliers={suppliers}
+          agencyLocked={false}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      </div>
+
+      <div className="qoption-part">
+        <PackagePricing
+          idPrefix={id}
+          quoteType={quoteType}
+          value={option}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      </div>
+    </section>
   );
 }
 
@@ -1832,9 +2168,10 @@ function ClientPreview({
       : `${draft.adults} adulto(s)`;
 
   // Igual que el PDF: solo las filas con datos, con el menor señalado.
+  const visible = visibleRows(draft);
   const travelerLines = [
-    ...draft.adultRows.map((row) => ({ kind: "adult" as const, ...row })),
-    ...draft.childRows.map((row) => ({ kind: "child" as const, ...row })),
+    ...visible.adults.map((row) => ({ kind: "adult" as const, ...row })),
+    ...visible.children.map((row) => ({ kind: "child" as const, ...row })),
   ]
     .filter((row) => row.name.trim() || row.age.trim())
     .map((row) => {
@@ -1896,64 +2233,40 @@ function ClientPreview({
             </ul>
           )}
 
-          <div style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 8 }}>
-            {draft.quoteType === "own_package"
-              ? draft.serviceLines
-                  .filter((line) => line.description.trim())
-                  .map((line, index) => (
-                    <div key={index} style={{ fontSize: 12, display: "flex", gap: 8 }}>
-                      <span style={{ color: "var(--orange-deep)", fontWeight: 700, flex: "none" }}>
-                        {SERVICE_TYPE_LABEL[line.serviceType]}
-                      </span>
-                      <span>
-                        {line.description}
-                        {line.startDate && line.endDate && (
-                          <span style={{ color: "var(--text-mute)" }}>
-                            {" · "}
-                            {previewDate(line.startDate)} – {previewDate(line.endDate)}
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  ))
-              : draft.proposalDescription && (
-                  <div style={{ fontSize: 12, lineHeight: 1.6 }}>
-                    {draft.proposalDescription}
-                  </div>
-                )}
+          {draft.options.length > 0 && (
+            <div className="qpick">
+              <Icon name="star" width={13} height={13} />
+              La propuesta de tu asesor de viajes
+            </div>
+          )}
+          <PackagePreview value={draft} quoteType={draft.quoteType} />
 
-            {draft.quoteType === "supplier_package" && splitList(draft.includes).length > 0 && (
-              <div style={{ fontSize: 12, marginTop: 6 }}>
-                <b>Incluye:</b> {splitList(draft.includes).join(", ")}
+          {draft.options.length > 0 && (
+            <div
+              style={{
+                marginTop: 18,
+                fontSize: 11,
+                color: "var(--text-mute)",
+                fontWeight: 600,
+                letterSpacing: "0.12em",
+                textTransform: "uppercase",
+              }}
+            >
+              Otras opciones para tu viaje
+            </div>
+          )}
+          {draft.options.map((option, index) => (
+            <div key={option.key} style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 14, fontWeight: 700, color: "var(--orange-deep)" }}>
+                {option.title.trim() || `Opción ${index + 1}`}
               </div>
-            )}
-            {draft.quoteType === "supplier_package" && splitList(draft.excludes).length > 0 && (
-              <div style={{ fontSize: 12, color: "var(--text-mute)" }}>
-                <b>No incluye:</b> {splitList(draft.excludes).join(", ")}
+              <div style={{ fontSize: 12, color: "var(--text-mute)", marginTop: 2 }}>
+                {option.destination || "Destino por definir"} · {previewDate(option.startDate)} al{" "}
+                {previewDate(option.endDate)}
               </div>
-            )}
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              marginTop: 16,
-              paddingTop: 14,
-              borderTop: "1px solid var(--border)",
-              alignItems: "baseline",
-            }}
-          >
-            <span style={{ fontSize: 13, fontWeight: 700, color: "var(--navy)" }}>
-              Precio final
-            </span>
-            <span style={{ fontSize: 22, fontWeight: 800, color: "var(--orange)" }}>
-              {isValidAmount(draft.finalPrice) ? formatMoney(draft.finalPrice) : "$—"}{" "}
-              <span style={{ fontSize: 12, color: "var(--text-mute)", fontWeight: 500 }}>
-                USD
-              </span>
-            </span>
-          </div>
+              <PackagePreview value={option} quoteType={draft.quoteType} />
+            </div>
+          ))}
 
           {/* El aviso de vigencia y la nota al cliente salen en el PDF y tienen
               que verse acá: la vista previa promete fidelidad (hallazgo E4). */}
@@ -2051,6 +2364,72 @@ function ClientPreview({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Contenido y precio de un paquete, como los lee el cliente. Nada interno. */
+function PackagePreview({ value, quoteType }: { value: PackageDraft; quoteType: QuoteType }) {
+  return (
+    <>
+      <div style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 8 }}>
+        {quoteType === "own_package"
+          ? value.serviceLines
+              .filter((line) => line.description.trim())
+              .map((line, index) => (
+                <div key={index} style={{ fontSize: 12, display: "flex", gap: 8 }}>
+                  <span style={{ color: "var(--orange-deep)", fontWeight: 700, flex: "none" }}>
+                    {SERVICE_TYPE_LABEL[line.serviceType]}
+                  </span>
+                  <span>
+                    {line.description}
+                    {line.startDate && line.endDate && (
+                      <span style={{ color: "var(--text-mute)" }}>
+                        {" · "}
+                        {previewDate(line.startDate)} – {previewDate(line.endDate)}
+                      </span>
+                    )}
+                  </span>
+                </div>
+              ))
+          : value.proposalDescription && (
+              <div style={{ fontSize: 12, lineHeight: 1.6 }}>
+                {value.proposalDescription}
+              </div>
+            )}
+
+        {quoteType === "supplier_package" && splitList(value.includes).length > 0 && (
+          <div style={{ fontSize: 12, marginTop: 6 }}>
+            <b>Incluye:</b> {splitList(value.includes).join(", ")}
+          </div>
+        )}
+        {quoteType === "supplier_package" && splitList(value.excludes).length > 0 && (
+          <div style={{ fontSize: 12, color: "var(--text-mute)" }}>
+            <b>No incluye:</b> {splitList(value.excludes).join(", ")}
+          </div>
+        )}
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          marginTop: 16,
+          paddingTop: 14,
+          borderTop: "1px solid var(--border)",
+          alignItems: "baseline",
+        }}
+      >
+        <span style={{ fontSize: 13, fontWeight: 700, color: "var(--navy)" }}>
+          Precio final
+        </span>
+        <span style={{ fontSize: 22, fontWeight: 800, color: "var(--orange)" }}>
+          {isValidAmount(value.finalPrice) ? formatMoney(value.finalPrice) : "$—"}{" "}
+          <span style={{ fontSize: 12, color: "var(--text-mute)", fontWeight: 500 }}>
+            USD
+          </span>
+        </span>
+      </div>
+    </>
   );
 }
 

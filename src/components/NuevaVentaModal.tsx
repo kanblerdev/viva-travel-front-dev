@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { Icon } from "@/components/Icon";
 import { Modal } from "@/components/Modal";
 import { ClientPicker } from "@/components/ClientPicker";
@@ -44,7 +45,6 @@ type VentaDraft = {
   tripStart: string;
   tripEnd: string;
   finalPrice: string;
-  managementMode: CommissionMode;
   managementValue: string;
   agencyMode: CommissionMode;
   agencyValue: string;
@@ -60,8 +60,7 @@ const EMPTY_DRAFT: VentaDraft = {
   tripStart: "",
   tripEnd: "",
   finalPrice: "",
-  managementMode: "percentage",
-  managementValue: "10",
+  managementValue: "",
   agencyMode: "percentage",
   agencyValue: "",
   paymentDueDate: "",
@@ -92,6 +91,8 @@ export function NuevaVentaModal({
   const [client, setClient] = useState<ClientSummary | null>(null);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const router = useRouter();
+  const [payNow, setPayNow] = useState(false);
   // Un doble clic o un reintento tras un corte no registra dos ventas.
   const idem = useIdempotencyKey();
   const [error, setError] = useState<string | null>(null);
@@ -130,10 +131,7 @@ export function NuevaVentaModal({
 
     const priceCents = toCents(draft.finalPrice);
     const management = isValidAmount(draft.managementValue)
-      ? toCents(commissionAmount(draft.finalPrice, {
-          mode: draft.managementMode,
-          value: draft.managementValue,
-        }))
+      ? toCents(draft.managementValue)
       : 0n;
     const agency =
       needsAgency && isValidAmount(draft.agencyValue)
@@ -152,7 +150,6 @@ export function NuevaVentaModal({
     };
   }, [
     draft.finalPrice,
-    draft.managementMode,
     draft.managementValue,
     draft.agencyMode,
     draft.agencyValue,
@@ -169,13 +166,10 @@ export function NuevaVentaModal({
   const agencyTyped = draft.agencyValue.trim() !== "";
   const agencyMalformed = needsAgency && agencyTyped && !isValidAmount(draft.agencyValue);
   const percentageOverflow =
-    (draft.managementMode === "percentage" &&
-      isValidAmount(draft.managementValue) &&
-      Number(draft.managementValue) > 100) ||
-    (needsAgency &&
-      draft.agencyMode === "percentage" &&
-      isValidAmount(draft.agencyValue) &&
-      Number(draft.agencyValue) > 100);
+    needsAgency &&
+    draft.agencyMode === "percentage" &&
+    isValidAmount(draft.agencyValue) &&
+    Number(draft.agencyValue) > 100;
 
   // `E5` · las fechas se comprueban acá, no después de un viaje al servidor.
   const tripBackwards =
@@ -218,7 +212,7 @@ export function NuevaVentaModal({
         tripEnd: draft.tripEnd || undefined,
         finalPrice: draft.finalPrice.trim(),
         managementCommission: {
-          mode: draft.managementMode,
+          mode: "fixed" as const,
           value: draft.managementValue.trim(),
         },
         agencyCommission:
@@ -229,6 +223,15 @@ export function NuevaVentaModal({
       };
       const result = await crmApi.createSale(input, { idempotencyKey: idem.keyFor(input) });
       idem.renew();
+      if (payNow) {
+        const outcome = !result.confirmation.sent
+          ? "fallida"
+          : result.confirmation.simulated
+            ? "simulada"
+            : "enviada";
+        router.push(`/ventas/${result.sale.id}?confirmacion=${outcome}&cobrar=1`);
+        return;
+      }
       onCreated(result.sale, result.confirmation);
     } catch (caught) {
       setError(
@@ -420,39 +423,18 @@ export function NuevaVentaModal({
             </span>
           </div>
 
-          <div className="modal-grid">
-            <div>
-              <label className="label" htmlFor="saleMgmtMode">
-                Comisión de gestión
-              </label>
-              <select
-                id="saleMgmtMode"
-                className="input"
-                value={draft.managementMode}
-                onChange={(e) => set("managementMode", e.target.value as CommissionMode)}
-                disabled={submitting}
-              >
-                {COMMISSION_MODES.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {COMMISSION_MODE_LABEL[mode]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="label" htmlFor="saleMgmtValue">
-                {draft.managementMode === "percentage" ? "Porcentaje" : "Monto (USD)"}
-              </label>
-              <input
-                id="saleMgmtValue"
-                className="input"
-                inputMode="decimal"
-                value={draft.managementValue}
-                onChange={(e) => set("managementValue", e.target.value)}
-                disabled={submitting}
-              />
-            </div>
-          </div>
+          <label className="label" htmlFor="saleMgmtValue">
+            Comisión de gestión (USD)
+          </label>
+          <input
+            id="saleMgmtValue"
+            className="input"
+            inputMode="decimal"
+            value={draft.managementValue}
+            onChange={(e) => set("managementValue", e.target.value)}
+            placeholder="150.00"
+            disabled={submitting}
+          />
 
           {needsAgency && (
             <div className="modal-grid" style={{ marginTop: 14 }}>
@@ -562,6 +544,20 @@ export function NuevaVentaModal({
             </select>
           </>
         )}
+
+        <label
+          htmlFor="salePayNow"
+          style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, fontSize: 13 }}
+        >
+          <input
+            id="salePayNow"
+            type="checkbox"
+            checked={payNow}
+            onChange={(e) => setPayNow(e.target.checked)}
+            disabled={submitting}
+          />
+          El cliente paga el total ahora: al crear la venta se abre el cobro completo.
+        </label>
 
         {missing.length > 0 && (
           <div className="field-hint">
