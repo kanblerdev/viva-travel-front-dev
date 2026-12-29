@@ -222,24 +222,6 @@ html, body {
 .topbar .crumbs b { color: var(--text); font-weight: 600; }
 .topbar .crumbs .sep { color: var(--text-faint); }
 .topbar .grow { flex: 1; }
-.topbar .searchbox {
-  background: var(--bg-app);
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  padding: 8px 14px;
-  font-size: 13px;
-  color: var(--text-mute);
-  display: flex; align-items: center; gap: 10px;
-  min-width: 320px;
-}
-.topbar .searchbox svg { width: 16px; height: 16px; flex: none; }
-.topbar .searchbox input {
-  border: none; background: none; outline: none;
-  flex: 1; min-width: 0;
-  font: inherit; color: var(--text);
-}
-.topbar .searchbox input::placeholder { color: var(--text-mute); }
-.topbar .searchbox:focus-within { border-color: var(--orange); background: var(--white); }
 .topbar .iconbtn {
   width: 38px; height: 38px;
   border-radius: 10px;
@@ -624,14 +606,15 @@ table.t .th-sort.is-active svg { opacity: 1; color: var(--orange); }
 }
 .composer .window .ok { color: var(--green); }
 .composer .window .closed { color: var(--red); }
-.composer .row { display: flex; gap: 8px; align-items: center; }
-.composer input {
+.composer .row { display: flex; gap: 8px; align-items: flex-end; }
+.composer .row textarea { resize: none; max-height: 160px; line-height: 1.4; }
+.composer input, .composer .row textarea {
   flex: 1; min-width: 0;
   border: 1px solid var(--border); border-radius: 9px;
   padding: 11px 13px; font-family: inherit; font-size: 13px; color: var(--text);
   background: var(--white);
 }
-.composer input:disabled { background: var(--bg-app); color: var(--text-faint); }
+.composer input:disabled, .composer .row textarea:disabled { background: var(--bg-app); color: var(--text-faint); }
 .composer .send {
   width: 40px; height: 40px; flex: none; border: 0; border-radius: 9px;
   background: var(--orange); color: #fff; cursor: pointer;
@@ -856,6 +839,19 @@ table.t .th-sort.is-active svg { opacity: 1; color: var(--orange); }
   margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border-soft); color: var(--text);
 }
 .bubble-deleted-actions { display: flex; gap: 12px; margin-top: 5px; font-size: 11px; font-weight: 600; }
+
+/* Mensajes predeterminados: se eligen por título, con el texto a la vista. */
+.quick-replies { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; display: grid; gap: 6px; }
+.quick-replies button {
+  width: 100%; text-align: left; cursor: pointer; font: inherit;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--white); padding: 9px 12px;
+}
+.quick-replies button:hover { border-color: var(--orange); }
+.quick-replies b { display: block; font-size: 13px; }
+.quick-replies span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  margin-top: 2px; font-size: 12px; color: var(--text-mute); white-space: pre-line;
+}
 
 /* Adjuntar una cotización, al lado del campo de respuesta. */
 .composer-attach {
@@ -1449,7 +1445,6 @@ table.t .th-sort.is-active svg { opacity: 1; color: var(--orange); }
   /* Topbar adjustments */
   .topbar { padding: 0 14px; gap: 10px; height: 60px; }
   .pageframe { grid-template-rows: 60px 1fr; }
-  .topbar .searchbox { display: none; }
   .topbar .userpill .who { display: none; }
   .topbar .userpill { padding: 4px; }
   .topbar .crumb-prev { display: none; }
@@ -1607,6 +1602,21 @@ table.t .th-sort.is-active svg { opacity: 1; color: var(--orange); }
 }
 .qline-dates-body .label { margin-top: 0; }
 .qline-dates-body .label + .input { margin-bottom: 10px; }
+/* Paquetes opcionales: cada uno se lee como una cotización dentro de la otra. */
+.qoption { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; }
+.qoption-part { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
+.qpick {
+  display: flex; align-items: center; gap: 8px; margin-top: 16px; padding: 8px 12px;
+  border-radius: 8px; background: var(--orange); color: #fff; font-size: 12px; font-weight: 700;
+}
+.qchoice { border: 0; padding: 0; margin: 0 0 16px; display: grid; gap: 8px; min-width: 0; }
+.qchoice label {
+  display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 13px;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px;
+}
+.qchoice label:has(input:checked) { border-color: var(--orange); background: var(--orange-pale); }
+.qchoice svg { flex: none; }
+.qchoice-price { margin-left: auto; white-space: nowrap; }
 .qcommission {
   display: grid;
   grid-template-columns: 160px minmax(0, 1fr) 120px;

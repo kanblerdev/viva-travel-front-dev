@@ -23,7 +23,6 @@ export default async function VentaPage({
           { label: "Ventas", href: "/ventas" },
           { label: "Detalle", current: true },
         ]}
-        showSearch={false}
       />
       <div className="pagebody">
         {/* `useSearchParams` lee el aviso de la aceptación, y exige Suspense. */}

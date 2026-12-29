@@ -9,6 +9,7 @@ import { TabPanel, Tabs, type TabOption } from "@/components/Tabs";
 import { EmailLinks, PhoneLinks } from "@/components/ContactLinks";
 import { useSession } from "@/lib/auth/AuthProvider";
 import { useDebouncedValue } from "@/lib/hooks/useDebouncedValue";
+import { usePinnedView } from "@/lib/hooks/usePinnedView";
 import { ApiError } from "@/lib/api/client";
 import {
   CLIENT_SORT_FIELDS,
@@ -93,8 +94,9 @@ function toSearchParams(filters: UrlFilters, view: View): string {
     if (value === undefined || value === null || value === "") continue;
     params.set(key, String(value));
   }
-  // El Kanban es la vista por defecto: no ensucia la URL.
-  if (view === "lista") params.set("vista", "lista");
+  // Siempre explícita: sin ella manda la vista fijada de quien abre, y un enlace
+  // compartido mostraría otra cosa a cada persona.
+  params.set("vista", view);
   return params.toString();
 }
 
@@ -102,6 +104,7 @@ const CHANNEL_CLASS: Record<SourceChannel, string> = {
   whatsapp: "wa",
   messenger: "ms",
   instagram: "ig",
+  walk_in: "",
   other: "",
 };
 
@@ -120,7 +123,10 @@ export function ClientesView() {
    */
   const urlKey = params.toString();
   const filters = useMemo(() => readFilters(new URLSearchParams(urlKey)), [urlKey]);
-  const view: View = params.get("vista") === "lista" ? "lista" : "kanban";
+  // La URL manda; sin vista en ella, la que cada quien dejó fija; si no, Kanban.
+  const { pinned, pin } = usePinnedView("clientes", user?.id);
+  const view: View = (params.get("vista") ?? pinned) === "lista" ? "lista" : "kanban";
+  const isPinned = pinned === view;
   const sort: ClientSort | null = filters.sortBy
     ? { by: filters.sortBy, dir: filters.sortDir ?? "asc" }
     : null;
@@ -138,7 +144,7 @@ export function ClientesView() {
   const [lostTarget, setLostTarget] = useState<ClientSummary | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  /** El buscador de la barra superior escribe en la URL: el campo lo sigue. */
+  /** La URL puede cambiar por fuera (un enlace, el botón de atrás): el campo la sigue. */
   const urlSearch = filters.search ?? "";
   useEffect(() => {
     setSearch(urlSearch);
@@ -291,6 +297,24 @@ export function ClientesView() {
           label="Vista de la cartera"
           idPrefix="clientes"
         />
+        <button
+          type="button"
+          className="btn ghost tiny"
+          aria-pressed={isPinned}
+          onClick={() => {
+            // La vista queda en la URL: soltarla no debe cambiar lo que se está viendo.
+            setView(view);
+            pin(isPinned ? null : view);
+          }}
+          title={
+            isPinned
+              ? "Clientes abre siempre en esta vista. Tocá para dejar de fijarla."
+              : "Abrir Clientes siempre en esta vista"
+          }
+        >
+          <Icon name={isPinned ? "check" : "pin"} />
+          {isPinned ? "Vista fijada" : "Fijar vista"}
+        </button>
 
         <input
           className="selectfilter"

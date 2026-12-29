@@ -27,6 +27,7 @@ const CHANNEL_CLASS: Record<SourceChannel, string> = {
   whatsapp: "wa",
   messenger: "ms",
   instagram: "ig",
+  walk_in: "",
   other: "",
 };
 
@@ -293,8 +294,7 @@ function ContactoCard({ client, canEdit, onSave }: CardProps) {
       }),
   );
 
-  // DM-14: la ficha no puede quedarse sin ningún medio de contacto. El backend
-  // lo rechaza igual; acá se evita el viaje y se explica antes de intentarlo.
+  // Se puede guardar sin ningún medio de contacto; solo se avisa.
   const hasContact =
     edit.draft.primaryPhone.trim() !== "" ||
     edit.draft.primaryEmail.trim() !== "" ||
@@ -305,7 +305,7 @@ function ContactoCard({ client, canEdit, onSave }: CardProps) {
       title="Información de contacto"
       edit={edit}
       canEdit={canEdit}
-      canSave={hasContact && edit.draft.fullName.trim().length >= 3}
+      canSave={edit.draft.fullName.trim().length >= 3}
       form={
         <>
           <label className="label" htmlFor="fullName">
@@ -359,7 +359,7 @@ function ContactoCard({ client, canEdit, onSave }: CardProps) {
           {!hasContact && (
             <div className="field-hint">
               <Icon name="target" width={12} height={12} />
-              Dejá al menos un medio de contacto: teléfono o correo.
+              Podés guardarlo así, pero sin teléfono ni correo no habrá cómo contactarlo.
             </div>
           )}
 

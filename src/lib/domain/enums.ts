@@ -307,12 +307,13 @@ export const CHANNEL_LABEL: Record<Channel, string> = {
   instagram: "Instagram",
 };
 
-/** Canal de origen del cliente: los tres de Meta más "other" (HU-REP-04). */
-export const SOURCE_CHANNELS = [...CHANNELS, "other"] as const;
+/** Canal de origen del cliente: los tres de Meta, presencial y "other" (HU-REP-04). */
+export const SOURCE_CHANNELS = [...CHANNELS, "walk_in", "other"] as const;
 export type SourceChannel = (typeof SOURCE_CHANNELS)[number];
 
 export const SOURCE_CHANNEL_LABEL: Record<SourceChannel, string> = {
   ...CHANNEL_LABEL,
+  walk_in: "Presencial",
   other: "Otro",
 };
 

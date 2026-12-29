@@ -1,8 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
 import { Icon } from "./Icon";
 import { MobileMenuButton } from "./MobileMenuButton";
 import { useSession } from "@/lib/auth/AuthProvider";
@@ -20,29 +18,12 @@ type Crumb = { label: string; href?: string; current?: boolean };
 
 type Props = {
   crumbs: Crumb[];
-  showSearch?: boolean;
   rightExtras?: ReactNode;
 };
 
-/**
- * Barra superior.
- *
- * El buscador era un `div` con texto adentro: parecía un campo, invitaba a
- * escribir y no hacía nada. Ahora busca de verdad, y busca CLIENTES — que es lo
- * único que hay para buscar hasta que llegue la búsqueda global (HU-NAV-03, y
- * depende de módulos del Sprint 6). El texto dice exactamente eso: un control
- * que promete menos y cumple vale más que uno que promete todo y no responde.
- */
-export function Topbar({ crumbs, showSearch = true, rightExtras }: Props) {
+/** Barra superior. Cada listado trae su propio buscador junto a los filtros. */
+export function Topbar({ crumbs, rightExtras }: Props) {
   const { user } = useSession();
-  const router = useRouter();
-  const [term, setTerm] = useState("");
-
-  function search(event: FormEvent) {
-    event.preventDefault();
-    const query = term.trim();
-    router.push(query ? `/clientes?search=${encodeURIComponent(query)}` : "/clientes");
-  }
 
   return (
     <div className="topbar">
@@ -68,18 +49,6 @@ export function Topbar({ crumbs, showSearch = true, rightExtras }: Props) {
         ))}
       </div>
       <div className="grow" />
-      {showSearch && (
-        <form className="searchbox" onSubmit={search} role="search">
-          <Icon name="search" />
-          <input
-            type="search"
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
-            placeholder="Buscar un cliente por nombre, teléfono o correo…"
-            aria-label="Buscar un cliente"
-          />
-        </form>
-      )}
       {rightExtras && <span className="topbar-extras">{rightExtras}</span>}
       <button type="button" className="iconbtn topbar-bell" aria-label="Notificaciones">
         <Icon name="bell" />

@@ -24,6 +24,7 @@ const CHANNEL_CLASS: Record<SourceChannel, string> = {
   whatsapp: "wa",
   messenger: "ms",
   instagram: "ig",
+  walk_in: "",
   other: "",
 };
 

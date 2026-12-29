@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Icon } from "@/components/Icon";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SignedFileLink } from "@/components/SignedFileLink";
@@ -64,6 +64,7 @@ const CONFIRMATION_NOTICE: Record<string, string> = {
 export function VentaView({ saleId }: { saleId: string }) {
   const { user } = useSession();
   const params = useSearchParams();
+  const router = useRouter();
   const [sale, setSale] = useState<SaleDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -110,6 +111,14 @@ export function VentaView({ saleId }: { saleId: string }) {
     if (outcome === "fallida") setActionError(CONFIRMATION_NOTICE.fallida);
     else if (CONFIRMATION_NOTICE[outcome]) setNotice(CONFIRMATION_NOTICE[outcome]);
   }, [params]);
+
+  // "El cliente paga el total ahora": la venta recién creada abre su cobro. El
+  // parámetro se quita para que recargar la página no lo vuelva a abrir.
+  useEffect(() => {
+    if (!sale || params.get("cobrar") !== "1") return;
+    if (sale.saleStatus !== "canceled" && Number(sale.balanceAmount) > 0) setPaying(true);
+    router.replace(`/ventas/${sale.id}`, { scroll: false });
+  }, [sale, params, router]);
 
   // Solo hace falta para reasignar, que es de Gerente y Administrador.
   useEffect(() => {
@@ -421,6 +430,11 @@ export function VentaView({ saleId }: { saleId: string }) {
                 <Link href={`/cotizaciones/${sale.quote.id}`} className="mono">
                   {sale.quote.name}
                 </Link>
+                {sale.quoteOptionTitle && (
+                  <>
+                    , con el paquete opcional <b>{sale.quoteOptionTitle}</b>
+                  </>
+                )}
                 . El precio y las comisiones quedaron congelados en la versión aceptada.
               </div>
             </div>

@@ -26,6 +26,8 @@ export type SessionUser = {
   fullName: string;
   email: string;
   role: UserRole;
+  /** Lo decide el administrador en el backoffice; el backend lo valida igual. */
+  canTransferConversations: boolean;
   initials: string;
   session: { maxAgeMinutes: number; expireOnInactivity: boolean };
 };
