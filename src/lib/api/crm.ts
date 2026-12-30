@@ -516,12 +516,17 @@ export type QuotePackage = {
     excludes: string[];
   } | null;
   pricing: { finalPrice: string; currency: string };
-  /** Zona INTERNA: nunca sale en el PDF ni en el correo al cliente. */
+  /**
+   * Zona INTERNA: nunca sale en el PDF ni en el correo al cliente.
+   *
+   * `null` cuando quien consulta no puede verlas: un Asesor solo recibe las de
+   * sus propias cotizaciones (DM-19, la misma regla de Ventas).
+   */
   commissions: {
     management: QuoteCommission;
     agency: QuoteCommission | null;
     totalUtility: string;
-  };
+  } | null;
 };
 
 /** Paquete opcional · alternativa a la propuesta del asesor. */

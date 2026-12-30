@@ -28,6 +28,28 @@ function localDate(date: Date): string {
 
 export const todayLocal = localDate(new Date());
 
+const BUSINESS_DATE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/El_Salvador",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/**
+ * Día del calendario (`YYYY-MM-DD`) de un instante del API, en hora de El
+ * Salvador: lo que necesita un `<input type="date">` para precargarse.
+ *
+ * Cortar el ISO con `.slice(0, 10)` da el día en UTC. La fecha límite de pago
+ * se guarda como el FIN del día en El Salvador (`…T05:59:59.999Z` del día
+ * siguiente), así que el corte mostraba un día de más y cada guardado de la
+ * venta la corría un día hacia adelante.
+ */
+export function calendarDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "" : BUSINESS_DATE.format(date);
+}
+
 /** Título con icono, para el `Modal` compartido que solo recibe un nodo. */
 export function DialogTitle({ icon, children }: { icon: IconName; children: ReactNode }) {
   return (

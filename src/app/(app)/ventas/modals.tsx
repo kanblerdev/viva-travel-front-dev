@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "@/components/Icon";
-import { DialogTitle, todayLocal } from "@/components/DialogTitle";
+import { DialogTitle, calendarDate, todayLocal } from "@/components/DialogTitle";
 import { Modal } from "@/components/Modal";
 import { ClientPicker } from "@/components/ClientPicker";
 import { ApiError } from "@/lib/api/client";
@@ -880,10 +880,10 @@ export function EditarVentaModal({
   onSaved: (sale: SaleDetail) => void;
 }) {
   const [destination, setDestination] = useState(sale.destination);
-  const [tripStart, setTripStart] = useState(sale.tripStart?.slice(0, 10) ?? "");
-  const [tripEnd, setTripEnd] = useState(sale.tripEnd?.slice(0, 10) ?? "");
+  const [tripStart, setTripStart] = useState(calendarDate(sale.tripStart));
+  const [tripEnd, setTripEnd] = useState(calendarDate(sale.tripEnd));
   const [paymentDueDate, setPaymentDueDate] = useState(
-    sale.paymentDueDate?.slice(0, 10) ?? "",
+    calendarDate(sale.paymentDueDate),
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

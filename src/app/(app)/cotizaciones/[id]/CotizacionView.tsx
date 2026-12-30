@@ -299,6 +299,9 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
   const canAccept =
     ["sent", "negotiation"].includes(quote.status) && !quote.saleId && !quote.isOverdue;
   const canReassign = user?.role !== "advisor";
+  // La copia lleva las comisiones del original, así que solo la arma quien
+  // puede verlas: el API rechaza al Asesor que duplica una cotización ajena.
+  const canDuplicate = user?.role !== "advisor" || quote.advisor?.id === user?.id;
   const pdfReady = Boolean(version?.pdfFileId) && !version?.pdfOutdated;
   const canGeneratePdf = editable && !reopening && !pdfReady;
   const canMarkDelivered =
@@ -375,9 +378,13 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
           <button
             type="button"
             className="btn ghost"
-            disabled={busy}
+            disabled={busy || !canDuplicate}
             onClick={() => void duplicate()}
-            title="Crear un borrador nuevo con este contenido"
+            title={
+              canDuplicate
+                ? "Crear un borrador nuevo con este contenido"
+                : "Es de otro asesor: pedile a un Gerente que la duplique o te la reasigne"
+            }
           >
             <Icon name="doc" />
             Duplicar
@@ -555,7 +562,7 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
               <div style={{ fontSize: 26, fontWeight: 800, color: "var(--navy)" }}>
                 {formatMoney(quote.finalPrice)}
               </div>
-              {version && (
+              {version?.commissions && (
                 <div
                   style={{
                     marginTop: 12,
@@ -1146,6 +1153,8 @@ function PackageBody({
 
 /** Comisiones de un paquete. Zona INTERNA. */
 function PackageCommissions({ source }: { source: QuotePackage }) {
+  // Sin permiso el API no las manda (DM-19): no hay nada que mostrar.
+  if (!source.commissions) return null;
   return (
     <>
       <div>
@@ -1414,15 +1423,17 @@ function VersionDetail({
 
           <PackageBody source={option} quoteType={quoteType} />
 
-          <div className="qoption-part">
-            <span className="chip" style={{ marginBottom: 10 }}>
-              <Icon name="lock" width={11} height={11} />
-              Interno
-            </span>
-            <div className="kv-grid">
-              <PackageCommissions source={option} />
+          {option.commissions && (
+            <div className="qoption-part">
+              <span className="chip" style={{ marginBottom: 10 }}>
+                <Icon name="lock" width={11} height={11} />
+                Interno
+              </span>
+              <div className="kv-grid">
+                <PackageCommissions source={option} />
+              </div>
             </div>
-          </div>
+          )}
         </div>
       ))}
     </>
