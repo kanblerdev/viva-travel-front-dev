@@ -244,10 +244,18 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
     setBusy(true);
     setActionError(null);
     try {
+      const expectedVersionNumber = quote?.currentVersion?.versionNumber;
       const result = await crmApi.acceptQuote(
         quoteId,
-        { paymentDueDate, optionId },
-        { idempotencyKey: idem.keyFor({ accept: quoteId, paymentDueDate, optionId }) },
+        { paymentDueDate, optionId, expectedVersionNumber },
+        {
+          idempotencyKey: idem.keyFor({
+            accept: quoteId,
+            paymentDueDate,
+            optionId,
+            expectedVersionNumber,
+          }),
+        },
       );
       idem.renew();
       // `A5` · el resultado del correo se perdía al navegar. Viaja como código
@@ -296,8 +304,13 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
   const reopening = quote.status === "expired";
   // Solo lo que el cliente ya recibió se puede aceptar, y solo con vigencia al
   // día: aceptar un precio vencido es aceptar un precio que ya no se sostiene.
+  // Una versión editada después del envío no cuenta como recibida: primero se
+  // reenvía, se comparte o se marca como entregada. El API lo exige igual.
   const canAccept =
-    ["sent", "negotiation"].includes(quote.status) && !quote.saleId && !quote.isOverdue;
+    ["sent", "negotiation"].includes(quote.status) &&
+    !quote.saleId &&
+    !quote.isOverdue &&
+    !quote.hasUnsentChanges;
   const canReassign = user?.role !== "advisor";
   // La copia lleva las comisiones del original, así que solo la arma quien
   // puede verlas: el API rechaza al Asesor que duplica una cotización ajena.

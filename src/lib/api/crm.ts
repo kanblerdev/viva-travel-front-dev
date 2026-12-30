@@ -1449,7 +1449,12 @@ export const crmApi = {
   /** Crea UNA venta ligada a la versión aceptada (HU-VEN-02). */
   acceptQuote: (
     quoteId: string,
-    input: { paymentDueDate?: string; optionId?: string } = {},
+    input: {
+      paymentDueDate?: string;
+      optionId?: string;
+      /** Versión a la vista: el API rechaza con 409 si ya no es la vigente. */
+      expectedVersionNumber?: number;
+    } = {},
     opts: MutationOptions = {},
   ) =>
     authed<SaleWithConfirmation>(`/quotes/${quoteId}/accept`, {

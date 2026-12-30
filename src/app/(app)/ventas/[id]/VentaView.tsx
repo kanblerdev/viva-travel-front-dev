@@ -285,7 +285,11 @@ export function VentaView({ saleId }: { saleId: string }) {
               Editar
             </button>
           )}
-          {active && !sale.invoiceCode && (
+          {/* Con número pero sin PDF: la generación falló a medias. El mismo
+              botón la completa con el mismo FAC-NNNN. */}
+          {active &&
+            (!sale.invoiceCode ||
+              (!sale.documents.invoiceFileId && !sale.documents.invoiceVoidedAt)) && (
             <button
               type="button"
               className="btn ghost"
@@ -306,7 +310,7 @@ export function VentaView({ saleId }: { saleId: string }) {
               }
             >
               <Icon name="doc" />
-              Emitir factura
+              {sale.invoiceCode ? "Generar PDF de la factura" : "Emitir factura"}
             </button>
           )}
           {sale.invoiceCode && !sale.documents.invoiceVoidedAt && isManager && (
