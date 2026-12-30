@@ -244,23 +244,34 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
     setBusy(true);
     setActionError(null);
     try {
+      const expectedVersionNumber = quote?.currentVersion?.versionNumber;
       const result = await crmApi.acceptQuote(
         quoteId,
-        { paymentDueDate, optionId },
-        { idempotencyKey: idem.keyFor({ accept: quoteId, paymentDueDate, optionId }) },
+        // Paga ahora: la confirmación sale después del cobro, con el saldo real.
+        { paymentDueDate, optionId, expectedVersionNumber, deferConfirmation: payNow || undefined },
+        {
+          idempotencyKey: idem.keyFor({
+            accept: quoteId,
+            paymentDueDate,
+            optionId,
+            expectedVersionNumber,
+          }),
+        },
       );
       idem.renew();
       // `A5` · el resultado del correo se perdía al navegar. Viaja como código
       // de estado, nunca con los destinatarios: son datos personales y no van
       // en una barra de direcciones.
+      if (payNow) {
+        router.push(`/ventas/${result.sale.id}?cobrar=1&confirmar=1`);
+        return;
+      }
       const outcome = result.confirmation.sent
         ? result.confirmation.simulated
           ? "simulada"
           : "enviada"
         : "fallida";
-      router.push(
-        `/ventas/${result.sale.id}?confirmacion=${outcome}${payNow ? "&cobrar=1" : ""}`,
-      );
+      router.push(`/ventas/${result.sale.id}?confirmacion=${outcome}`);
     } catch (caught) {
       setActionError(
         caught instanceof ApiError ? caught.message : "No se pudo crear la venta.",
@@ -296,9 +307,17 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
   const reopening = quote.status === "expired";
   // Solo lo que el cliente ya recibió se puede aceptar, y solo con vigencia al
   // día: aceptar un precio vencido es aceptar un precio que ya no se sostiene.
+  // Una versión editada después del envío no cuenta como recibida: primero se
+  // reenvía, se comparte o se marca como entregada. El API lo exige igual.
   const canAccept =
-    ["sent", "negotiation"].includes(quote.status) && !quote.saleId && !quote.isOverdue;
+    ["sent", "negotiation"].includes(quote.status) &&
+    !quote.saleId &&
+    !quote.isOverdue &&
+    !quote.hasUnsentChanges;
   const canReassign = user?.role !== "advisor";
+  // La copia lleva las comisiones del original, así que solo la arma quien
+  // puede verlas: el API rechaza al Asesor que duplica una cotización ajena.
+  const canDuplicate = user?.role !== "advisor" || quote.advisor?.id === user?.id;
   const pdfReady = Boolean(version?.pdfFileId) && !version?.pdfOutdated;
   const canGeneratePdf = editable && !reopening && !pdfReady;
   const canMarkDelivered =
@@ -375,9 +394,13 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
           <button
             type="button"
             className="btn ghost"
-            disabled={busy}
+            disabled={busy || !canDuplicate}
             onClick={() => void duplicate()}
-            title="Crear un borrador nuevo con este contenido"
+            title={
+              canDuplicate
+                ? "Crear un borrador nuevo con este contenido"
+                : "Es de otro asesor: pedile a un Gerente que la duplique o te la reasigne"
+            }
           >
             <Icon name="doc" />
             Duplicar
@@ -555,7 +578,7 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
               <div style={{ fontSize: 26, fontWeight: 800, color: "var(--navy)" }}>
                 {formatMoney(quote.finalPrice)}
               </div>
-              {version && (
+              {version?.commissions && (
                 <div
                   style={{
                     marginTop: 12,
@@ -1146,6 +1169,8 @@ function PackageBody({
 
 /** Comisiones de un paquete. Zona INTERNA. */
 function PackageCommissions({ source }: { source: QuotePackage }) {
+  // Sin permiso el API no las manda (DM-19): no hay nada que mostrar.
+  if (!source.commissions) return null;
   return (
     <>
       <div>
@@ -1414,15 +1439,17 @@ function VersionDetail({
 
           <PackageBody source={option} quoteType={quoteType} />
 
-          <div className="qoption-part">
-            <span className="chip" style={{ marginBottom: 10 }}>
-              <Icon name="lock" width={11} height={11} />
-              Interno
-            </span>
-            <div className="kv-grid">
-              <PackageCommissions source={option} />
+          {option.commissions && (
+            <div className="qoption-part">
+              <span className="chip" style={{ marginBottom: 10 }}>
+                <Icon name="lock" width={11} height={11} />
+                Interno
+              </span>
+              <div className="kv-grid">
+                <PackageCommissions source={option} />
+              </div>
             </div>
-          </div>
+          )}
         </div>
       ))}
     </>

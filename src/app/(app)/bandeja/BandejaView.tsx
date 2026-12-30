@@ -79,6 +79,8 @@ const WHATSAPP_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const ATTACHMENT_ACCEPT = ".jpg,.jpeg,.png,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt";
 /** Mensajes por tanda en el hilo: la primera pantalla y cada scroll hacia arriba. */
 const MESSAGE_PAGE_SIZE = 25;
+/** Tandas que el refresco recorre hacia atrás para cerrar un hueco (10 × 25 mensajes). */
+const MAX_GAP_PAGES = 10;
 /** La conexión con Meta cambia muy de vez en cuando: basta con mirarla cada minuto. */
 const CONNECTION_POLL_MS = 60_000;
 
@@ -561,6 +563,9 @@ function ConversationPanes({
   // paginación y no el refresco de la página más reciente.
   const loadedOlder = useRef(false);
   const threadScroll = useThreadScroll(messages);
+  // Lo ya cargado, a mano para el refresco sin volverlo a crear en cada mensaje.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   /**
    * Refresco periódico: el detalle y la página más reciente de mensajes.
@@ -575,8 +580,34 @@ function ConversationPanes({
         crmApi.getConversation(conversationId),
         crmApi.conversationMessages(conversationId, undefined, MESSAGE_PAGE_SIZE),
       ]);
+      // Si llegaron más mensajes de los que caben en una tanda (la pestaña
+      // estuvo oculta y el refresco en pausa), la más reciente no empalma con
+      // lo ya cargado y quedaba un hueco en medio del hilo que nada rellenaba.
+      // Se sigue hacia atrás hasta empalmar, con tope para no bajar un hilo
+      // entero de una vez.
+      let items = latest.items;
+      let more = latest.hasMore;
+      const known = new Set(messagesRef.current.map((message) => message.id));
+      for (
+        let pages = 0;
+        known.size > 0 &&
+        more &&
+        items.length > 0 &&
+        !items.some((message) => known.has(message.id)) &&
+        pages < MAX_GAP_PAGES;
+        pages += 1
+      ) {
+        const older = await crmApi.conversationMessages(
+          conversationId,
+          { before: items[0].occurredAt, beforeId: items[0].id },
+          MESSAGE_PAGE_SIZE,
+        );
+        items = [...older.items, ...items];
+        more = older.hasMore;
+      }
+
       setDetail(nextDetail);
-      setMessages((current) => mergeMessages(current, latest.items));
+      setMessages((current) => mergeMessages(current, items));
       if (!loadedOlder.current) setHasMore(latest.hasMore);
       setError(null);
     } catch (caught) {

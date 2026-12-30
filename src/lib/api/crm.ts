@@ -516,12 +516,17 @@ export type QuotePackage = {
     excludes: string[];
   } | null;
   pricing: { finalPrice: string; currency: string };
-  /** Zona INTERNA: nunca sale en el PDF ni en el correo al cliente. */
+  /**
+   * Zona INTERNA: nunca sale en el PDF ni en el correo al cliente.
+   *
+   * `null` cuando quien consulta no puede verlas: un Asesor solo recibe las de
+   * sus propias cotizaciones (DM-19, la misma regla de Ventas).
+   */
   commissions: {
     management: QuoteCommission;
     agency: QuoteCommission | null;
     totalUtility: string;
-  };
+  } | null;
 };
 
 /** Paquete opcional · alternativa a la propuesta del asesor. */
@@ -836,6 +841,8 @@ export type SaleFilters = {
 };
 
 export type CreateSaleInput = {
+  /** Pago total ahora: la confirmación sale después del cobro. */
+  deferConfirmation?: boolean;
   clientId: string;
   advisorId?: string;
   quoteType: QuoteType;
@@ -873,6 +880,8 @@ export type ConfirmationResult = {
   simulated: boolean;
   recipients: string[];
   error?: string;
+  /** No se intentó: se envía después de registrar el cobro. */
+  deferred?: boolean;
 };
 
 export type SaleWithConfirmation = {
@@ -1444,7 +1453,14 @@ export const crmApi = {
   /** Crea UNA venta ligada a la versión aceptada (HU-VEN-02). */
   acceptQuote: (
     quoteId: string,
-    input: { paymentDueDate?: string; optionId?: string } = {},
+    input: {
+      paymentDueDate?: string;
+      optionId?: string;
+      /** Versión a la vista: el API rechaza con 409 si ya no es la vigente. */
+      expectedVersionNumber?: number;
+      /** Pago total ahora: la confirmación sale después del cobro. */
+      deferConfirmation?: boolean;
+    } = {},
     opts: MutationOptions = {},
   ) =>
     authed<SaleWithConfirmation>(`/quotes/${quoteId}/accept`, {

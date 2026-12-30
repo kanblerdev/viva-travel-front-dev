@@ -600,7 +600,13 @@ export function ClientesView() {
 
       {showNew && (
         <NewProspectModal
-          team={data.team}
+          // Un Asesor crea a su nombre o sin responsable: asignarle el prospecto
+          // a un colega es de Gerente y Administrador, y el API lo rechaza.
+          team={
+            user?.role === "advisor"
+              ? data.team.filter((member) => member.id === user.id)
+              : data.team
+          }
           tags={data.tags}
           defaultAdvisorId={user?.id ?? null}
           onClose={() => setShowNew(false)}

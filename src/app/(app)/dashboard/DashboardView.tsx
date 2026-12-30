@@ -59,6 +59,14 @@ export function DashboardView() {
   const [onlyMine, setOnlyMine] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // El Asesor arranca en "Solo lo mío": utilidad, embudo, canales y tendencia
+  // ya le llegan recortados a su cartera, y con el resumen en "Todo el equipo"
+  // la pantalla mezclaba cifras de la agencia con las suyas. Puede cambiarlo.
+  const isAdvisor = user?.role === "advisor";
+  useEffect(() => {
+    if (isAdvisor) setOnlyMine(true);
+  }, [isAdvisor]);
+
   const advisorId = onlyMine ? user?.id : undefined;
 
   const load = useCallback(async () => {

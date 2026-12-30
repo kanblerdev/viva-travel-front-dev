@@ -235,9 +235,9 @@ function packageFrom(
     excludes: source?.supplierProposal?.excludes.join(", ") ?? "",
     finalPrice: source?.pricing.finalPrice ?? "",
     // El monto y no `value`: una versión vieja en porcentaje se edita ya resuelta.
-    managementValue: source?.commissions.management.amount ?? "",
-    agencyMode: source?.commissions.agency?.mode ?? "percentage",
-    agencyValue: source?.commissions.agency?.value ?? "",
+    managementValue: source?.commissions?.management.amount ?? "",
+    agencyMode: source?.commissions?.agency?.mode ?? "percentage",
+    agencyValue: source?.commissions?.agency?.value ?? "",
   };
 }
 
