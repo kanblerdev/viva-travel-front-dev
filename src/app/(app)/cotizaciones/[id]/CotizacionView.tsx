@@ -247,7 +247,8 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
       const expectedVersionNumber = quote?.currentVersion?.versionNumber;
       const result = await crmApi.acceptQuote(
         quoteId,
-        { paymentDueDate, optionId, expectedVersionNumber },
+        // Paga ahora: la confirmación sale después del cobro, con el saldo real.
+        { paymentDueDate, optionId, expectedVersionNumber, deferConfirmation: payNow || undefined },
         {
           idempotencyKey: idem.keyFor({
             accept: quoteId,
@@ -261,14 +262,16 @@ export function CotizacionView({ quoteId }: { quoteId: string }) {
       // `A5` · el resultado del correo se perdía al navegar. Viaja como código
       // de estado, nunca con los destinatarios: son datos personales y no van
       // en una barra de direcciones.
+      if (payNow) {
+        router.push(`/ventas/${result.sale.id}?cobrar=1&confirmar=1`);
+        return;
+      }
       const outcome = result.confirmation.sent
         ? result.confirmation.simulated
           ? "simulada"
           : "enviada"
         : "fallida";
-      router.push(
-        `/ventas/${result.sale.id}?confirmacion=${outcome}${payNow ? "&cobrar=1" : ""}`,
-      );
+      router.push(`/ventas/${result.sale.id}?confirmacion=${outcome}`);
     } catch (caught) {
       setActionError(
         caught instanceof ApiError ? caught.message : "No se pudo crear la venta.",

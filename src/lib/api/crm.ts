@@ -841,6 +841,8 @@ export type SaleFilters = {
 };
 
 export type CreateSaleInput = {
+  /** Pago total ahora: la confirmación sale después del cobro. */
+  deferConfirmation?: boolean;
   clientId: string;
   advisorId?: string;
   quoteType: QuoteType;
@@ -878,6 +880,8 @@ export type ConfirmationResult = {
   simulated: boolean;
   recipients: string[];
   error?: string;
+  /** No se intentó: se envía después de registrar el cobro. */
+  deferred?: boolean;
 };
 
 export type SaleWithConfirmation = {
@@ -1454,6 +1458,8 @@ export const crmApi = {
       optionId?: string;
       /** Versión a la vista: el API rechaza con 409 si ya no es la vigente. */
       expectedVersionNumber?: number;
+      /** Pago total ahora: la confirmación sale después del cobro. */
+      deferConfirmation?: boolean;
     } = {},
     opts: MutationOptions = {},
   ) =>

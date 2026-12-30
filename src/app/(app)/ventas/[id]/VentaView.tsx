@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Icon } from "@/components/Icon";
@@ -76,6 +76,9 @@ export function VentaView({ saleId }: { saleId: string }) {
    * la misma venta facturada.
    */
   const invoiceIdem = useIdempotencyKey();
+  const confirmationIdem = useIdempotencyKey();
+  /** La venta se creó con "paga ahora": la confirmación sale al cerrar el cobro. */
+  const deferredConfirmation = useRef(false);
   const [paying, setPaying] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -114,11 +117,58 @@ export function VentaView({ saleId }: { saleId: string }) {
 
   // "El cliente paga el total ahora": la venta recién creada abre su cobro. El
   // parámetro se quita para que recargar la página no lo vuelva a abrir.
+  //
+  // Con `confirmar=1` la venta se creó SIN mandar la confirmación: sale cuando
+  // el cobro se cierra, para que el correo diga lo que el cliente pagó y no
+  // "Abonado $0.00".
   useEffect(() => {
     if (!sale || params.get("cobrar") !== "1") return;
-    if (sale.saleStatus !== "canceled" && Number(sale.balanceAmount) > 0) setPaying(true);
+    const owesConfirmation = params.get("confirmar") === "1";
+    const opensPayment = sale.saleStatus !== "canceled" && Number(sale.balanceAmount) > 0;
     router.replace(`/ventas/${sale.id}`, { scroll: false });
+    if (opensPayment) {
+      deferredConfirmation.current = owesConfirmation;
+      setPaying(true);
+    } else if (owesConfirmation) {
+      void sendDeferredConfirmation(sale.id, "Venta creada.");
+    }
+    // `sendDeferredConfirmation` solo usa setters y la clave de idempotencia.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sale, params, router]);
+
+  /**
+   * Manda la confirmación que la creación de la venta dejó pendiente.
+   *
+   * Una sola vez: si falla queda dicho en pantalla y se reenvía con el botón
+   * de siempre.
+   */
+  async function sendDeferredConfirmation(id: string, done: string, warning?: string) {
+    deferredConfirmation.current = false;
+    try {
+      const result = await crmApi.sendSaleConfirmation(
+        id,
+        {},
+        { idempotencyKey: confirmationIdem.keyFor({ confirmation: id }) },
+      );
+      confirmationIdem.renew();
+      const sent = result.confirmation.simulated
+        ? "La confirmación quedó simulada: el CRM está en modo de prueba de correo."
+        : "Confirmación enviada al cliente.";
+      if (warning) {
+        setNotice(null);
+        setActionError(`${done} ${sent} ${warning}`);
+      } else {
+        setActionError(null);
+        setNotice(`${done} ${sent}`);
+      }
+    } catch (caught) {
+      const reason = caught instanceof ApiError ? caught.message : "no hubo respuesta del servidor.";
+      setNotice(null);
+      setActionError(
+        `${done} Pero NO se envió la confirmación al cliente: ${reason} Reenviala desde acá.${warning ? ` ${warning}` : ""}`,
+      );
+    }
+  }
 
   // Solo hace falta para reasignar, que es de Gerente y Administrador.
   useEffect(() => {
@@ -475,7 +525,13 @@ export function VentaView({ saleId }: { saleId: string }) {
       {paying && (
         <RegistrarPagoModal
           sale={sale}
-          onClose={() => setPaying(false)}
+          onClose={() => {
+            setPaying(false);
+            // Cerró sin cobrar: la confirmación sale igual, con el saldo completo.
+            if (deferredConfirmation.current) {
+              void sendDeferredConfirmation(sale.id, "Venta creada, sin cobro registrado.");
+            }
+          }}
           onRegistered={(updated, warning) => {
             setPaying(false);
             setSale(updated);
@@ -483,6 +539,10 @@ export function VentaView({ saleId }: { saleId: string }) {
               Number(updated.balanceAmount) <= 0
                 ? "Abono registrado. La venta quedó pagada por completo."
                 : `Abono registrado. Saldo pendiente: ${formatAmount(updated.balanceAmount)}.`;
+            if (deferredConfirmation.current) {
+              void sendDeferredConfirmation(updated.id, registered, warning ?? undefined);
+              return;
+            }
             // El comprobante no bloquea el cobro (`C2`), pero que su carga haya
             // fallado no puede quedar en silencio: sin aviso, el asesor cree que
             // el archivo está adjunto.

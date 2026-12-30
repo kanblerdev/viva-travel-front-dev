@@ -385,8 +385,8 @@ function Utilidad({ report }: { report: UtilityReport }) {
         entre sí.
       */}
       <div className="stats">
-        <Stat label="Vendido" value={`$${formatMoney(report.totals.revenue)}`} unit="USD" />
-        <Stat label="Utilidad" value={`$${formatMoney(report.totals.utility)}`} unit="USD" />
+        <Stat label="Vendido" value={formatMoney(report.totals.revenue)} unit="USD" />
+        <Stat label="Utilidad" value={formatMoney(report.totals.utility)} unit="USD" />
         <Stat label="Margen" value={percent(report.totals.marginPercent)} unit="sobre lo vendido" />
         <Stat
           label="Ventas"
@@ -555,7 +555,7 @@ function Esperado({ report }: { report: ExpectedReport }) {
       <div className="stats">
         <Stat
           label="Esperado"
-          value={`$${formatMoney(report.totals.amount)}`}
+          value={formatMoney(report.totals.amount)}
           unit="USD a hoy"
         />
         <Stat
@@ -565,7 +565,7 @@ function Esperado({ report }: { report: ExpectedReport }) {
         />
         <Stat
           label={`Vencen en ${report.expiringSoon.days} días`}
-          value={`$${formatMoney(report.expiringSoon.amount)}`}
+          value={formatMoney(report.expiringSoon.amount)}
           unit={`${report.expiringSoon.count} cotizaciones`}
         />
       </div>

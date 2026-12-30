@@ -220,16 +220,13 @@ export function NuevaVentaModal({
             ? { mode: draft.agencyMode, value: draft.agencyValue.trim() }
             : undefined,
         paymentDueDate: draft.paymentDueDate || undefined,
+        // Paga ahora: la confirmación sale después del cobro, con el saldo real.
+        deferConfirmation: payNow || undefined,
       };
       const result = await crmApi.createSale(input, { idempotencyKey: idem.keyFor(input) });
       idem.renew();
       if (payNow) {
-        const outcome = !result.confirmation.sent
-          ? "fallida"
-          : result.confirmation.simulated
-            ? "simulada"
-            : "enviada";
-        router.push(`/ventas/${result.sale.id}?confirmacion=${outcome}&cobrar=1`);
+        router.push(`/ventas/${result.sale.id}?cobrar=1&confirmar=1`);
         return;
       }
       onCreated(result.sale, result.confirmation);
